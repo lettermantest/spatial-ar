@@ -503,16 +503,31 @@
           const hits = tmpRay.intersectObjects(interactive);
           if (hits.length) {
             const obj = hits[0].object;
-            const dist = Math.max(1.2, obj.position.distanceTo(camera.position));
+            const startDist = Math.max(1.0, obj.position.distanceTo(camera.position));
             const grabOffset = obj.position.clone().sub(hits[0].point);
             obj.userData.pulse = 1;
-            grabbed.set(hIdx, { obj, dist, offset: grabOffset });
+            grabbed.set(hIdx, {
+              obj,
+              dist: startDist,
+              startDist,
+              startHandScale: handScale,
+              offset: grabOffset,
+            });
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
+          // Push hand away -> smaller handScale -> push object farther; pull closer -> bring closer
+          const targetDist = THREE.MathUtils.clamp(
+            g.startDist * (g.startHandScale / Math.max(0.03, handScale)),
+            0.9,
+            6.5
+          );
+          g.dist += (targetDist - g.dist) * 0.22;
+          const depthScale = g.dist / g.startDist;
+
           tmpRay.setFromCamera(tmpNdc, camera);
           tmpGrabDir.copy(tmpRay.ray.direction).multiplyScalar(g.dist);
-          tmpGrabWorld.copy(camera.position).add(tmpGrabDir).add(g.offset);
+          tmpGrabWorld.copy(camera.position).add(tmpGrabDir).addScaledVector(g.offset, depthScale);
           g.obj.position.lerp(tmpGrabWorld, 0.28);
           g.obj.userData.baseY = g.obj.position.y;
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
