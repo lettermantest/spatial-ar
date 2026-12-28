@@ -620,19 +620,41 @@
       dragging = false;
     });
 
+    const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5)); // -PI/2 around X
+    const zee = new THREE.Vector3(0, 0, 1);
+    const q0 = new THREE.Quaternion();
+
     function onOrientation(e) {
       if (e.alpha == null || e.beta == null || e.gamma == null) return;
       if (gyroBaseAlpha === null) gyroBaseAlpha = e.alpha;
-      const a = THREE.MathUtils.degToRad(e.alpha - gyroBaseAlpha);
-      const b = THREE.MathUtils.degToRad(e.beta);
-      const g = THREE.MathUtils.degToRad(e.gamma);
-      // Convert device orientation into camera-space look quaternion
-      const zee = new THREE.Vector3(0, 0, 1);
-      const q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
-      const q0 = new THREE.Quaternion();
-      const orient = THREE.MathUtils.degToRad(window.orientation || 0);
-      euler.set(b, a, -g, 'YXZ');
-      targetQuat.setFromEuler(euler).multiply(q1).multiply(q0.setFromAxisAngle(zee, -orient));
+      const alpha = THREE.MathUtils.degToRad(e.alpha - gyroBaseAlpha);
+      const beta = THREE.MathUtils.degToRad(e.beta);
+      const gamma = THREE.MathUtils.degToRad(e.gamma);
+      const screenAngle = (screen.orientation && typeof screen.orientation.angle === 'number')
+        ? screen.orientation.angle
+        : (window.orientation || 0);
+      const orient = THREE.MathUtils.degToRad(screenAngle);
+
+      // Standard Three.js DeviceOrientationControls mapping (works in portrait & landscape VR)
+      euler.set(beta, alpha, -gamma, 'YXZ');
+      targetQuat.setFromEuler(euler);
+      targetQuat.multiply(q1);
+      targetQuat.multiply(q0.setFromAxisAngle(zee, -orient));
+    }
+
+    async function enableGyroAuto() {
+      if (gyroOn) return;
+      try {
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== 'granted') return;
+        }
+        gyroBaseAlpha = null;
+        window.addEventListener('deviceorientation', onOrientation);
+        gyroOn = true;
+        btnGyro.classList.add('active');
+        updateStatus();
+      } catch {}
     }
 
     async function toggleGyro() {
@@ -880,7 +902,11 @@
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
 
-    // Auto-enable 0.5x rear camera and real-time hand tracking on launch
+    // Auto-enable 0.5x rear camera, real-time hand tracking, and motion look-around
+    enableGyroAuto();
+    window.addEventListener('pointerdown', () => {
+      if (!gyroOn) enableGyroAuto();
+    }, { once: true });
     toggleHands();
   </script>
 </body>
