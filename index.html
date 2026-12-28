@@ -24,11 +24,24 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
       touch-action: none; user-select: none;
     }
-    #cam {
-      position: fixed; inset: 0; width: 100%; height: 100%;
+    #cam, #cam-r {
+      position: fixed; top: 0; height: 100%;
       object-fit: cover; z-index: 0; opacity: 0; transition: opacity 0.35s ease;
     }
-    #cam.on { opacity: 1; }
+    #cam { left: 0; width: 100%; }
+    #cam-r { right: 0; width: 50%; display: none; }
+    body.vr #cam { width: 50%; }
+    body.vr #cam-r { display: block; }
+    #cam.on, #cam-r.on { opacity: 1; }
+    #vr-divider {
+      position: fixed; top: 0; bottom: 0; left: 50%; width: 2px;
+      transform: translateX(-50%); background: rgba(0, 0, 0, 0.85);
+      z-index: 2; display: none; pointer-events: none;
+    }
+    body.vr #vr-divider { display: block; }
+    body.vr #hud-top, body.vr #reticle-hint { display: none; }
+    body.vr #dock { bottom: calc(env(safe-area-inset-bottom) + 8px); padding: 4px; opacity: 0.72; }
+    body.vr button.pill { padding: 7px 10px; font-size: 11px; }
     #backdrop {
       position: fixed; inset: 0; z-index: 0;
       background:
@@ -106,16 +119,19 @@
 <body>
   <div id="backdrop"></div>
   <video id="cam" playsinline autoplay muted></video>
+  <video id="cam-r" playsinline autoplay muted></video>
+  <div id="vr-divider"></div>
   <canvas id="scene"></canvas>
 
   <div id="hud-top" class="glass">
     <span id="dot"></span>
-    <span id="mode-label">Spatial VR · Drag or enable Gyro</span>
+    <span id="mode-label">Starting Camera &amp; Hands…</span>
   </div>
   <div id="status-err"></div>
-  <div id="reticle-hint">Tap a card or ball · Enable Hands to bounce the ball</div>
+  <div id="reticle-hint">Rotate landscape &amp; tap VR for headset split-screen</div>
 
   <nav id="dock" class="glass" aria-label="Controls">
+    <button id="btn-vr" class="pill">VR</button>
     <button id="btn-cam" class="pill">AR Camera</button>
     <button id="btn-hands" class="pill">Hands</button>
     <button id="btn-gyro" class="pill">Gyro</button>
@@ -136,10 +152,12 @@
     import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 
     const camEl = document.getElementById('cam');
+    const camREl = document.getElementById('cam-r');
     const backdropEl = document.getElementById('backdrop');
     const dotEl = document.getElementById('dot');
     const modeLabel = document.getElementById('mode-label');
     const errEl = document.getElementById('status-err');
+    const btnVr = document.getElementById('btn-vr');
     const btnCam = document.getElementById('btn-cam');
     const btnHands = document.getElementById('btn-hands');
     const btnGyro = document.getElementById('btn-gyro');
@@ -161,6 +179,26 @@
     const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 50);
     camera.position.set(0, 0, 0);
     scene.add(camera);
+
+    // Stereo VR cameras (side-by-side eyes)
+    const IPD = 0.064;
+    const leftEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
+    const rightEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
+    let vrMode = false;
+
+    function toggleVR() {
+      vrMode = !vrMode;
+      document.body.classList.toggle('vr', vrMode);
+      btnVr.classList.toggle('active', vrMode);
+      if (vrMode && !gyroOn && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        toggleGyro();
+      }
+      if (!vrMode) {
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
+      }
+      updateStatus();
+    }
 
     // Real-time 3D hand skeleton rig attached to camera view space
     const HAND_CONNECTIONS = [
@@ -696,7 +734,9 @@
         stream.getTracks().forEach((t) => t.stop());
         stream = null;
         camEl.srcObject = null;
+        camREl.srcObject = null;
         camEl.classList.remove('on');
+        camREl.classList.remove('on');
         backdropEl.classList.remove('hidden');
         btnCam.classList.remove('active');
         updateStatus();
@@ -709,13 +749,15 @@
       try {
         stream = await openUltraWideRearCamera();
         camEl.srcObject = stream;
-        await camEl.play();
+        camREl.srcObject = stream;
+        await Promise.all([camEl.play(), camREl.play().catch(() => {})]);
         camEl.classList.add('on');
+        camREl.classList.add('on');
         backdropEl.classList.add('hidden');
         btnCam.classList.add('active');
         updateStatus();
       } catch (err) {
-        showErr('Camera blocked. Allow camera access in Safari settings.');
+        showErr('Tap AR Camera or Hands to allow camera access.');
       }
     }
 
@@ -751,12 +793,13 @@
     function updateStatus() {
       const ar = Boolean(stream);
       dotEl.classList.toggle('live', ar || gyroOn || handsOn);
-      const parts = [ar ? lensLabel : 'Spatial VR'];
+      const parts = [vrMode ? 'VR Split' : (ar ? lensLabel : 'Spatial VR')];
       if (handsOn) parts.push('Hands On');
       parts.push(gyroOn ? 'Gyro On' : 'Drag to Look');
       modeLabel.textContent = parts.join(' · ');
     }
 
+    btnVr.addEventListener('click', toggleVR);
     btnCam.addEventListener('click', toggleCamera);
     btnHands.addEventListener('click', toggleHands);
     btnGyro.addEventListener('click', toggleGyro);
@@ -802,12 +845,43 @@
       orb.rotation.y = t * 0.7;
       ring.rotation.z = -t * 0.25;
 
-      renderer.render(scene, camera);
+      if (vrMode) {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        const halfW = Math.floor(w * 0.5);
+        renderer.setScissorTest(true);
+
+        // Update stereo cameras from main head camera pose
+        const eyeOffset = new THREE.Vector3(IPD * 0.5, 0, 0).applyQuaternion(camera.quaternion);
+        leftEye.aspect = halfW / h;
+        leftEye.position.copy(camera.position).sub(eyeOffset);
+        leftEye.quaternion.copy(camera.quaternion);
+        leftEye.updateProjectionMatrix();
+
+        rightEye.aspect = halfW / h;
+        rightEye.position.copy(camera.position).add(eyeOffset);
+        rightEye.quaternion.copy(camera.quaternion);
+        rightEye.updateProjectionMatrix();
+
+        renderer.setViewport(0, 0, halfW, h);
+        renderer.setScissor(0, 0, halfW, h);
+        renderer.render(scene, leftEye);
+
+        renderer.setViewport(halfW, 0, w - halfW, h);
+        renderer.setScissor(halfW, 0, w - halfW, h);
+        renderer.render(scene, rightEye);
+      } else {
+        renderer.setScissorTest(false);
+        renderer.render(scene, camera);
+      }
     });
 
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
+
+    // Auto-enable 0.5x rear camera and real-time hand tracking on launch
+    toggleHands();
   </script>
 </body>
 </html>
