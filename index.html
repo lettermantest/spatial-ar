@@ -642,10 +642,21 @@
         return;
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false,
-        });
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { exact: 'environment' } },
+            audio: false,
+          });
+        } catch (err) {
+          if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError') {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: 'environment' } },
+              audio: false,
+            });
+          } else {
+            throw err;
+          }
+        }
         camEl.srcObject = stream;
         await camEl.play();
         camEl.classList.add('on');
