@@ -625,6 +625,71 @@
     }
 
     let stream = null;
+    let lensLabel = 'Back Camera';
+
+    async function tryApplyMinZoom(videoTrack) {
+      if (!videoTrack || typeof videoTrack.getCapabilities !== 'function') return false;
+      try {
+        const cap = videoTrack.getCapabilities();
+        if (cap && cap.zoom && typeof cap.zoom.min === 'number' && cap.zoom.min < 1) {
+          await videoTrack.applyConstraints({ advanced: [{ zoom: Math.max(0.5, cap.zoom.min) }] });
+          return true;
+        }
+      } catch {}
+      return false;
+    }
+
+    async function openUltraWideRearCamera() {
+      // 1. Open rear camera first so iOS unlocks device labels
+      let s;
+      try {
+        s = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { exact: 'environment' } },
+          audio: false,
+        });
+      } catch (err) {
+        if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError') {
+          s = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false,
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      // 2. Try switching to physical Ultra Wide (0.5x) camera if exposed by Safari
+      const activeTrack = s.getVideoTracks()[0];
+      const activeSettings = activeTrack && activeTrack.getSettings ? activeTrack.getSettings() : {};
+      lensLabel = 'Back Camera';
+
+      if (navigator.mediaDevices.enumerateDevices) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const cams = devices.filter((d) => d.kind === 'videoinput');
+          const ultra = cams.find((d) => /ultra\s*wide|0\.5x?/i.test(d.label) && !/front|true\s*depth|selfie/i.test(d.label));
+          if (ultra && ultra.deviceId !== activeSettings.deviceId) {
+            s.getTracks().forEach((t) => t.stop());
+            s = await navigator.mediaDevices.getUserMedia({
+              video: { deviceId: { exact: ultra.deviceId } },
+              audio: false,
+            });
+            lensLabel = '0.5x Ultra Wide';
+            return s;
+          }
+          if (ultra && ultra.deviceId === activeSettings.deviceId) {
+            lensLabel = '0.5x Ultra Wide';
+            return s;
+          }
+        } catch {}
+      }
+
+      // 3. Fallback: try zoom constraint if supported by virtual rear camera
+      const zoomed = await tryApplyMinZoom(activeTrack);
+      if (zoomed) lensLabel = '0.5x Zoom';
+      return s;
+    }
+
     async function toggleCamera() {
       showErr('');
       if (stream) {
@@ -642,21 +707,7 @@
         return;
       }
       try {
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { exact: 'environment' } },
-            audio: false,
-          });
-        } catch (err) {
-          if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError') {
-            stream = await navigator.mediaDevices.getUserMedia({
-              video: { facingMode: { ideal: 'environment' } },
-              audio: false,
-            });
-          } else {
-            throw err;
-          }
-        }
+        stream = await openUltraWideRearCamera();
         camEl.srcObject = stream;
         await camEl.play();
         camEl.classList.add('on');
@@ -700,7 +751,7 @@
     function updateStatus() {
       const ar = Boolean(stream);
       dotEl.classList.toggle('live', ar || gyroOn || handsOn);
-      const parts = [ar ? 'AR Camera' : 'Spatial VR'];
+      const parts = [ar ? lensLabel : 'Spatial VR'];
       if (handsOn) parts.push('Hands On');
       parts.push(gyroOn ? 'Gyro On' : 'Drag to Look');
       modeLabel.textContent = parts.join(' · ');
