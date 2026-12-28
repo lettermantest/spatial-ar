@@ -148,6 +148,7 @@
   </div>
   <div id="status-err"></div>
   <div id="reticle-hint">Tap anywhere once to enable camera &amp; motion</div>
+  <div id="gyro-banner" class="glass" style="position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:6;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;">Tap screen to enable head tracking</div>
 
   <nav id="dock" class="glass" aria-label="Controls">
     <button id="btn-hands" class="pill">Hands</button>
@@ -180,6 +181,7 @@
     const btnReset = document.getElementById('btn-reset');
     const dockEl = document.getElementById('dock');
     const dockToggle = document.getElementById('dock-toggle');
+    const gyroBanner = document.getElementById('gyro-banner');
     const canvas = document.getElementById('scene');
 
     dockToggle.addEventListener('click', () => {
@@ -797,13 +799,21 @@
       try {
         if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
           const res = await DeviceOrientationEvent.requestPermission();
-          if (res !== 'granted') return;
+          if (res !== 'granted') {
+            gyroBanner.textContent = 'Motion denied · Allow in Safari settings';
+            gyroBanner.style.display = 'block';
+            return;
+          }
         }
         gyroBaseAlpha = null;
         window.addEventListener('deviceorientation', onOrientation);
         gyroOn = true;
+        gyroBanner.style.display = 'none';
         updateStatus();
-      } catch {}
+      } catch (err) {
+        // Needs user tap (click/touchend) on iOS Safari — banner stays visible until tapped
+        gyroBanner.style.display = 'block';
+      }
     }
 
     async function toggleGyro() {
@@ -1054,11 +1064,15 @@
     }
 
     // Auto-enable 0.5x rear camera, real-time hand tracking, and motion look-around
-    enableGyroAuto();
-    window.addEventListener('pointerdown', () => {
+    // iOS Safari requires click/touchend (NOT pointerdown) to grant DeviceOrientationEvent permission.
+    const tryUnlockSensors = () => {
       if (!gyroOn) enableGyroAuto();
       if (!stream) toggleHands();
-    }, { once: true });
+    };
+    gyroBanner.addEventListener('click', tryUnlockSensors);
+    window.addEventListener('touchend', () => { if (!gyroOn) enableGyroAuto(); }, { passive: true });
+    window.addEventListener('click', () => { if (!gyroOn) enableGyroAuto(); });
+    enableGyroAuto();
     toggleHands();
   </script>
 </body>
