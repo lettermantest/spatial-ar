@@ -196,7 +196,7 @@
 
     // Three.js scene with transparent clear so live camera shows behind it
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 3));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setClearColor(0x000000, 0);
 
@@ -267,6 +267,12 @@
         releaseFrames: 0,
         smoothNdc: new THREE.Vector2(),
         hasSmoothNdc: false,
+        hasTarget: false,
+        active: false,
+        targetPts: Array.from({ length: 21 }, () => new THREE.Vector3()),
+        displayPts: Array.from({ length: 21 }, () => new THREE.Vector3()),
+        rawNdc: new THREE.Vector2(),
+        handScale: 0.1,
         prevPts: null,
         currPts: null,
         prevTime: 0,
@@ -378,73 +384,98 @@
       return { x: (px / proj.viewW) * 2 - 1, y: 1 - (py / proj.viewH) * 2 };
     }
 
-    function updateHands(nowMs) {
+    function updateHands(nowMs, dt) {
       if (!handsOn || !handLandmarker || !stream || camEl.readyState < 2) {
-        handRigs.forEach((h) => { h.root.visible = false; });
+        handRigs.forEach((h) => { h.root.visible = false; h.active = false; h.hasTarget = false; });
         return;
       }
-      if (camEl.currentTime === lastVideoTime) return;
-      lastVideoTime = camEl.currentTime;
 
-      const results = handLandmarker.detectForVideo(camEl, nowMs);
-      const hands = results.landmarks || [];
       const baseDist = 0.85;
 
-      for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
-        const rigObj = handRigs[hIdx];
-        const lms = hands[hIdx];
-        if (!lms) {
-          rigObj.root.visible = false;
-          rigObj.cursor.visible = false;
-          rigObj.wasPinching = false;
-          rigObj.isPinching = false;
-          rigObj.releaseFrames = 0;
-          rigObj.hasSmoothNdc = false;
-          rigObj.prevPts = null;
-          rigObj.currPts = null;
-          grabbed.delete(hIdx);
-          continue;
-        }
-        rigObj.root.visible = true;
-        const rawPts = lms.map((lm) => landmarkToCameraSpace(lm, baseDist));
-        let pts;
-        if (rigObj.currPts) {
-          // Adaptive velocity-based smoothing: rock-steady when still, instant snap when moving fast
-          pts = rawPts.map((p, i) => {
-            const prev = rigObj.currPts[i];
-            const dist = p.distanceTo(prev);
-            const alpha = THREE.MathUtils.clamp(0.28 + dist * 5.2, 0.28, 0.92);
-            return prev.clone().lerp(p, alpha);
-          });
-        } else {
-          pts = rawPts;
-        }
-        rigObj.prevPts = rigObj.currPts;
-        rigObj.prevTime = rigObj.currTime;
-        rigObj.currPts = pts;
-        rigObj.currTime = nowMs;
+      // 1. Run MediaPipe only when a new video frame arrives (stores target positions)
+      if (camEl.currentTime !== lastVideoTime) {
+        lastVideoTime = camEl.currentTime;
+        const results = handLandmarker.detectForVideo(camEl, nowMs);
+        const hands = results.landmarks || [];
 
-        // Hand-size normalized pinch distance with wide hysteresis + 3-frame drop grace
-        const handScale = Math.max(0.05, pts[0].distanceTo(pts[9]));
-        const pinchRatio = pts[4].distanceTo(pts[8]) / handScale;
-        if (!rigObj.isPinching) {
-          if (pinchRatio < 0.44) {
-            rigObj.isPinching = true;
+        for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
+          const rigObj = handRigs[hIdx];
+          const lms = hands[hIdx];
+          if (!lms) {
+            rigObj.active = false;
+            rigObj.hasTarget = false;
+            rigObj.root.visible = false;
+            rigObj.cursor.visible = false;
+            rigObj.wasPinching = false;
+            rigObj.isPinching = false;
             rigObj.releaseFrames = 0;
+            rigObj.hasSmoothNdc = false;
+            grabbed.delete(hIdx);
+            continue;
           }
-        } else {
-          if (pinchRatio > 0.64) {
-            rigObj.releaseFrames++;
-            if (rigObj.releaseFrames >= 3) {
-              rigObj.isPinching = false;
+          rigObj.active = true;
+          for (let i = 0; i < 21; i++) {
+            const p = landmarkToCameraSpace(lms[i], baseDist);
+            rigObj.targetPts[i].copy(p);
+            if (!rigObj.hasTarget) rigObj.displayPts[i].copy(p);
+          }
+          rigObj.hasTarget = true;
+
+          const n4 = landmarkToNDC(lms[4]);
+          const n8 = landmarkToNDC(lms[8]);
+          rigObj.rawNdc.set((n4.x + n8.x) * 0.5, (n4.y + n8.y) * 0.5);
+          if (!rigObj.hasSmoothNdc) {
+            rigObj.smoothNdc.copy(rigObj.rawNdc);
+            rigObj.hasSmoothNdc = true;
+          }
+
+          // Hand-size normalized pinch distance with wide hysteresis + 3-frame drop grace
+          const handScale = Math.max(0.05, rigObj.targetPts[0].distanceTo(rigObj.targetPts[9]));
+          rigObj.handScale = handScale;
+          const pinchRatio = rigObj.targetPts[4].distanceTo(rigObj.targetPts[8]) / handScale;
+          if (!rigObj.isPinching) {
+            if (pinchRatio < 0.44) {
+              rigObj.isPinching = true;
               rigObj.releaseFrames = 0;
             }
           } else {
-            rigObj.releaseFrames = 0;
+            if (pinchRatio > 0.64) {
+              rigObj.releaseFrames++;
+              if (rigObj.releaseFrames >= 3) {
+                rigObj.isPinching = false;
+                rigObj.releaseFrames = 0;
+              }
+            } else {
+              rigObj.releaseFrames = 0;
+            }
           }
         }
+      }
 
-        // Always update the subtle pinch aim cursor (stays visible even if Skeleton is hidden)
+      // 2. Interpolate skeleton, cursor & grab EVERY render frame (60/120 Hz!) — zero stepping
+      const safeDt = Math.max(0.001, Math.min(dt, 0.05));
+      for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
+        const rigObj = handRigs[hIdx];
+        if (!rigObj.active || !rigObj.hasTarget) continue;
+
+        rigObj.root.visible = true;
+        const pts = rigObj.displayPts;
+        for (let i = 0; i < 21; i++) {
+          const dist = pts[i].distanceTo(rigObj.targetPts[i]);
+          // High lambda when moving fast (zero lag), gentle when still (zero jitter)
+          const lambda = THREE.MathUtils.clamp(18 + dist * 180, 18, 52);
+          const alpha = 1 - Math.exp(-lambda * safeDt);
+          pts[i].lerp(rigObj.targetPts[i], alpha);
+        }
+
+        // Smooth NDC every render frame
+        const moveDist = rigObj.rawNdc.distanceTo(rigObj.smoothNdc);
+        const ndcLambda = THREE.MathUtils.clamp(14 + moveDist * 55, 14, 38);
+        const ndcAlpha = 1 - Math.exp(-ndcLambda * safeDt);
+        rigObj.smoothNdc.lerp(rigObj.rawNdc, ndcAlpha);
+        tmpNdc.copy(rigObj.smoothNdc);
+
+        // Update pinch aim cursor (visible even if Skeleton is hidden)
         rigObj.cursor.visible = true;
         rigObj.cursor.position.copy(pts[4]).add(pts[8]).multiplyScalar(0.5);
         rigObj.cursor.scale.setScalar(rigObj.isPinching ? 0.78 : 1.0);
@@ -452,46 +483,28 @@
         rigObj.cursorMat.opacity = rigObj.isPinching ? 0.95 : 0.68;
 
         // Only render full bones/joints mesh when showSkeleton is on
-        rigObj.joints.forEach((j) => { j.visible = showSkeleton; });
-        rigObj.bones.forEach((b) => { b.visible = showSkeleton; });
-
-        if (showSkeleton) {
-          for (let i = 0; i < 21; i++) {
-            rigObj.joints[i].position.copy(pts[i]);
-          }
-
-          HAND_CONNECTIONS.forEach(([a, b], bIdx) => {
+        for (let i = 0; i < 21; i++) {
+          rigObj.joints[i].visible = showSkeleton;
+          if (showSkeleton) rigObj.joints[i].position.copy(pts[i]);
+        }
+        for (let bIdx = 0; bIdx < HAND_CONNECTIONS.length; bIdx++) {
+          const bone = rigObj.bones[bIdx];
+          bone.visible = showSkeleton;
+          if (showSkeleton) {
+            const [a, b] = HAND_CONNECTIONS[bIdx];
             const pA = pts[a];
             const pB = pts[b];
-            const bone = rigObj.bones[bIdx];
             tmpMid.addVectors(pA, pB).multiplyScalar(0.5);
             tmpDir.subVectors(pB, pA);
             const len = tmpDir.length();
             bone.position.copy(tmpMid);
             bone.scale.set(1, Math.max(len, 0.001), 1);
-            if (len > 0.0001) {
-              bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
-            }
-          });
+            if (len > 0.0001) bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
+          }
         }
 
-        // Smooth pinch NDC so dragging feels buttery & locked to where you grabbed
         const isPinching = rigObj.isPinching;
-
-        const n4 = landmarkToNDC(lms[4]);
-        const n8 = landmarkToNDC(lms[8]);
-        const rawX = (n4.x + n8.x) * 0.5;
-        const rawY = (n4.y + n8.y) * 0.5;
-        if (!rigObj.hasSmoothNdc) {
-          rigObj.smoothNdc.set(rawX, rawY);
-          rigObj.hasSmoothNdc = true;
-        } else {
-          const moveDist = Math.hypot(rawX - rigObj.smoothNdc.x, rawY - rigObj.smoothNdc.y);
-          const ndcAlpha = THREE.MathUtils.clamp(0.22 + moveDist * 1.4, 0.22, 0.72);
-          rigObj.smoothNdc.x += (rawX - rigObj.smoothNdc.x) * ndcAlpha;
-          rigObj.smoothNdc.y += (rawY - rigObj.smoothNdc.y) * ndcAlpha;
-        }
-        tmpNdc.copy(rigObj.smoothNdc);
+        const handScale = rigObj.handScale;
 
         if (isPinching && !rigObj.wasPinching) {
           tmpRay.setFromCamera(tmpNdc, camera);
@@ -511,19 +524,18 @@
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
-          // Push hand away -> smaller handScale -> push object farther; pull closer -> bring closer
           const targetDist = THREE.MathUtils.clamp(
             g.startDist * (g.startHandScale / Math.max(0.03, handScale)),
             0.9,
             6.5
           );
-          g.dist += (targetDist - g.dist) * 0.22;
+          g.dist += (targetDist - g.dist) * (1 - Math.exp(-12 * safeDt));
           const depthScale = g.dist / g.startDist;
 
           tmpRay.setFromCamera(tmpNdc, camera);
           tmpGrabDir.copy(tmpRay.ray.direction).multiplyScalar(g.dist);
           tmpGrabWorld.copy(camera.position).add(tmpGrabDir).addScaledVector(g.offset, depthScale);
-          g.obj.position.lerp(tmpGrabWorld, 0.28);
+          g.obj.position.lerp(tmpGrabWorld, 1 - Math.exp(-16 * safeDt));
           g.obj.userData.baseY = g.obj.position.y;
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
         } else if (!isPinching && grabbed.has(hIdx)) {
@@ -741,17 +753,18 @@
     }
 
     async function openUltraWideRearCamera() {
+      const fastVideo = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 30 } };
       // 1. Open rear camera first so iOS unlocks device labels
       let s;
       try {
         s = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { ...fastVideo, facingMode: { exact: 'environment' } },
           audio: false,
         });
       } catch (err) {
         if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError') {
           s = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            video: { ...fastVideo, facingMode: { ideal: 'environment' } },
             audio: false,
           });
         } else {
@@ -772,7 +785,7 @@
           if (ultra && ultra.deviceId !== activeSettings.deviceId) {
             s.getTracks().forEach((t) => t.stop());
             s = await navigator.mediaDevices.getUserMedia({
-              video: { deviceId: { exact: ultra.deviceId } },
+              video: { ...fastVideo, deviceId: { exact: ultra.deviceId } },
               audio: false,
             });
             lensLabel = '0.5x Ultra Wide';
@@ -884,6 +897,7 @@
 
     // Animation loop
     const clock = new THREE.Clock();
+    const tmpScaleHeld = new THREE.Vector3(1.07, 1.07, 1.07);
     renderer.setAnimationLoop(() => {
       const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
@@ -894,7 +908,7 @@
         camera.quaternion.setFromEuler(euler);
       }
 
-      updateHands(performance.now());
+      updateHands(performance.now(), dt);
 
       const grabbedObjs = new Set();
       grabbed.forEach((g) => grabbedObjs.add(g.obj));
@@ -906,7 +920,7 @@
           obj.position.y = d.baseY + Math.sin(t * 1.4 + d.phase) * 0.032;
         }
         if (isHeld) {
-          obj.scale.lerp(new THREE.Vector3(1.07, 1.07, 1.07), 0.25);
+          obj.scale.lerp(tmpScaleHeld, 0.25);
         } else if (d.pulse > 0.001) {
           d.pulse *= 0.9;
           const s = 1 + d.pulse * 0.16;
