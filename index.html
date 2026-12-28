@@ -267,25 +267,167 @@
       eyeRight.innerHTML = '';
     }
 
+    // 3D World-Space Apps (Launcher, Pong Game, Air Sketch, Clock) live right inside Three.js scene
+    const app3D = {};
+    const MENU_TILES = [
+      { id: 'youtube', label: '▶  YouTube', x: 36, y: 120, w: 458, h: 140, color: 'rgba(239,68,68,0.48)' },
+      { id: 'game', label: '🎮  Pong Game', x: 530, y: 120, w: 458, h: 140, color: 'rgba(56,189,248,0.48)' },
+      { id: 'sketch', label: '✏️  Air Sketch', x: 36, y: 288, w: 458, h: 140, color: 'rgba(168,85,247,0.48)' },
+      { id: 'clock', label: '🕒  Live Clock', x: 530, y: 288, w: 458, h: 140, color: 'rgba(74,222,128,0.42)' },
+      { id: 'reset', label: '↺  Recenter Windows', x: 36, y: 460, w: 690, h: 120, color: 'rgba(255,255,255,0.20)' },
+      { id: 'close', label: '✕  Close', x: 756, y: 460, w: 232, h: 120, color: 'rgba(255,255,255,0.16)' },
+    ];
+    let hoveredTile = null;
+
+    function createCanvasWindow(w, h, cw, ch) {
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      const ctx = cv.getContext('2d');
+      const tex = new THREE.CanvasTexture(cv);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide })
+      );
+      mesh.visible = false;
+      mesh.userData = { baseY: 0, phase: 0, pulse: 0, placed: true };
+      rig.add(mesh);
+      return { cv, ctx, tex, mesh };
+    }
+
+    function placeInFrontOfCamera(mesh, dist) {
+      const fwd = new THREE.Vector3(0, 0, -dist).applyQuaternion(camera.quaternion);
+      mesh.position.copy(camera.position).add(fwd);
+      mesh.userData.baseY = mesh.position.y;
+      mesh.userData.placed = true;
+      mesh.lookAt(camera.position.x, mesh.position.y, camera.position.z);
+    }
+
+    function drawMenu3D() {
+      const { ctx, tex, cv } = app3D.menu;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+      ctx.beginPath(); ctx.roundRect(8, 8, cv.width - 16, cv.height - 16, 48); ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc'; ctx.font = '700 48px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText('Spatial Apps', 44, 78);
+      ctx.fillStyle = 'rgba(248,250,252,0.62)'; ctx.font = '500 24px -apple-system, sans-serif';
+      ctx.fillText('Pinch tile to open · Pinch frame to move', 430, 72);
+
+      MENU_TILES.forEach((t) => {
+        ctx.fillStyle = hoveredTile === t.id ? 'rgba(255,255,255,0.38)' : t.color;
+        ctx.beginPath(); ctx.roundRect(t.x, t.y, t.w, t.h, 30); ctx.fill();
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.stroke();
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 38px -apple-system, sans-serif';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(t.label, t.x + t.w * 0.5, t.y + t.h * 0.52);
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+      });
+      tex.needsUpdate = true;
+    }
+
     function openLauncher() {
-      if (activeApp === 'menu') { closeOverlays(); return; }
+      // Toggle 3D App Menu directly in front of you in world space
+      if (!app3D.menu) return;
+      if (app3D.menu.mesh.visible) {
+        app3D.menu.mesh.visible = false;
+        return;
+      }
       closeOverlays();
-      activeApp = 'menu';
-      document.body.classList.add('menu-open');
-      const markup = `
-        <div class="vr-panel">
-          <h3><span>Spatial Apps</span><button class="vr-close" data-act="close">×</button></h3>
-          <div class="app-grid">
-            <button class="app-btn" data-app="youtube"><span class="ico">▶</span>YouTube</button>
-            <button class="app-btn" data-app="game"><span class="ico">🎮</span>Pong Game</button>
-            <button class="app-btn" data-app="sketch"><span class="ico">✏️</span>Sketch</button>
-            <button class="app-btn" data-app="clock"><span class="ico">🕒</span>Clock &amp; Notes</button>
-            <button class="app-btn" data-act="reset" style="grid-column: span 2; flex-direction: row; justify-content: center;">↺ Recenter Windows</button>
-          </div>
-        </div>`;
-      eyeLeft.innerHTML = markup;
-      eyeRight.innerHTML = markup;
-      [eyeLeft, eyeRight].forEach(bindPanelActions);
+      drawMenu3D();
+      app3D.menu.mesh.visible = true;
+      placeInFrontOfCamera(app3D.menu.mesh, 2.35);
+    }
+
+    function handleMenuTile(id) {
+      if (id === 'close') { app3D.menu.mesh.visible = false; return; }
+      if (id === 'reset') {
+        yaw = 0; pitch = 0; gyroBaseAlpha = null; camera.quaternion.identity();
+        resetLayout();
+        app3D.menu.mesh.visible = false;
+        return;
+      }
+      if (id === 'youtube') {
+        app3D.menu.mesh.visible = false;
+        openApp('youtube'); // Real iframe video player (WebGL cannot render cross-origin video iframes)
+        return;
+      }
+      if (id === 'game') {
+        app3D.menu.mesh.visible = false;
+        app3D.pong.mesh.visible = true;
+        placeInFrontOfCamera(app3D.pong.mesh, 2.2);
+      } else if (id === 'sketch') {
+        app3D.menu.mesh.visible = false;
+        app3D.sketch.mesh.visible = true;
+        placeInFrontOfCamera(app3D.sketch.mesh, 2.2);
+      } else if (id === 'clock') {
+        app3D.menu.mesh.visible = false;
+        app3D.clock.mesh.visible = true;
+        placeInFrontOfCamera(app3D.clock.mesh, 2.2);
+      }
+    }
+
+    // 3D Pong state
+    const pongState = { bx: 512, by: 220, vx: 6.5, vy: 7.2, px: 512, score: 0 };
+    function updatePong3D() {
+      if (!app3D.pong || !app3D.pong.mesh.visible) return;
+      const { ctx, tex, cv } = app3D.pong;
+      const p = pongState;
+      p.bx += p.vx; p.by += p.vy;
+      if (p.bx < 36 || p.bx > cv.width - 36) p.vx = -p.vx;
+      if (p.by < 90) p.vy = Math.abs(p.vy);
+      if (p.by > 530 && p.by < 570 && Math.abs(p.bx - p.px) < 115 && p.vy > 0) {
+        p.vy = -Math.abs(p.vy) * 1.03; p.vx += (p.bx - p.px) * 0.04; p.score++;
+      }
+      if (p.by > cv.height + 20) { p.bx = 512; p.by = 220; p.vx = 6.5; p.vy = 7.2; p.score = 0; }
+
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = 'rgba(10, 16, 32, 0.86)';
+      ctx.beginPath(); ctx.roundRect(8, 8, cv.width - 16, cv.height - 16, 44); ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(56,189,248,0.6)'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '700 38px -apple-system, sans-serif';
+      ctx.fillText(`3D Pong · Score ${p.score}`, 40, 68);
+      ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '500 22px -apple-system, sans-serif';
+      ctx.fillText('Move index finger to play · Pinch to move', 540, 64);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath(); ctx.roundRect(p.px - 95, 548, 190, 26, 13); ctx.fill();
+      ctx.fillStyle = '#fb923c';
+      ctx.beginPath(); ctx.arc(p.bx, p.by, 24, 0, Math.PI * 2); ctx.fill();
+      tex.needsUpdate = true;
+    }
+
+    function clearSketch3D() {
+      const { ctx, tex, cv } = app3D.sketch;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = 'rgba(12, 16, 30, 0.72)';
+      ctx.beginPath(); ctx.roundRect(8, 8, cv.width - 16, cv.height - 16, 44); ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(168,85,247,0.6)'; ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = '700 36px -apple-system, sans-serif';
+      ctx.fillText('Air Sketch · Point index finger to draw', 40, 66);
+      tex.needsUpdate = true;
+    }
+
+    let lastClockStr = '';
+    function updateClock3D() {
+      if (!app3D.clock || !app3D.clock.mesh.visible) return;
+      const now = new Date();
+      const s = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      if (s === lastClockStr) return;
+      lastClockStr = s;
+      const { ctx, tex, cv } = app3D.clock;
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+      ctx.beginPath(); ctx.roundRect(8, 8, cv.width - 16, cv.height - 16, 44); ctx.fill();
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(74,222,128,0.55)'; ctx.stroke();
+      ctx.fillStyle = '#f8fafc'; ctx.textAlign = 'center';
+      ctx.font = '700 132px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText(s, cv.width * 0.5, 290);
+      ctx.fillStyle = 'rgba(248,250,252,0.72)'; ctx.font = '500 44px -apple-system, sans-serif';
+      ctx.fillText(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }), cv.width * 0.5, 390);
+      ctx.textAlign = 'left';
+      tex.needsUpdate = true;
     }
 
     function openApp(app) {
@@ -519,6 +661,10 @@
         mesh.userData.baseY = s.y;
         mesh.userData.placed = false;
       });
+      if (app3D.menu) app3D.menu.mesh.visible = false;
+      if (app3D.pong) app3D.pong.mesh.visible = false;
+      if (app3D.sketch) app3D.sketch.mesh.visible = false;
+      if (app3D.clock) app3D.clock.mesh.visible = false;
       grabbed.clear();
     }
 
@@ -645,6 +791,8 @@
           const n4 = landmarkToNDC(lms[4]);
           const n8 = landmarkToNDC(lms[8]);
           rigObj.rawNdc.set((n4.x + n8.x) * 0.5, (n4.y + n8.y) * 0.5);
+          if (!rigObj.indexNdc) rigObj.indexNdc = new THREE.Vector2();
+          rigObj.indexNdc.set(n8.x, n8.y);
           if (!rigObj.hasSmoothNdc) {
             rigObj.smoothNdc.copy(rigObj.rawNdc);
             rigObj.hasSmoothNdc = true;
@@ -706,19 +854,64 @@
         const isPinching = rigObj.isPinching;
         const handScale = rigObj.handScale;
 
+        // Single index-finger interaction inside 3D Apps (hover menu tiles, slide Pong paddle, draw on Air Sketch!)
+        if (rigObj.indexNdc) {
+          tmpRay.setFromCamera(rigObj.indexNdc, camera);
+          if (app3D.menu && app3D.menu.mesh.visible) {
+            const mh = tmpRay.intersectObject(app3D.menu.mesh);
+            if (mh.length && mh[0].uv) {
+              const tx = mh[0].uv.x * 1024;
+              const ty = (1 - mh[0].uv.y) * 640;
+              const tile = MENU_TILES.find((t) => tx >= t.x && tx <= t.x + t.w && ty >= t.y && ty <= t.y + t.h);
+              const nextHover = tile ? tile.id : null;
+              if (nextHover !== hoveredTile) { hoveredTile = nextHover; drawMenu3D(); }
+              if (isPinching && !rigObj.wasPinching && tile) {
+                rigObj.wasPinching = isPinching;
+                handleMenuTile(tile.id);
+                continue;
+              }
+            } else if (hoveredTile !== null) {
+              hoveredTile = null; drawMenu3D();
+            }
+          }
+          if (app3D.pong && app3D.pong.mesh.visible) {
+            const ph = tmpRay.intersectObject(app3D.pong.mesh);
+            if (ph.length && ph[0].uv) {
+              pongState.px = THREE.MathUtils.clamp(ph[0].uv.x * 1024, 95, 929);
+            }
+          }
+          if (app3D.sketch && app3D.sketch.mesh.visible) {
+            const sh = tmpRay.intersectObject(app3D.sketch.mesh);
+            if (sh.length && sh[0].uv) {
+              const sx = sh[0].uv.x * 1024;
+              const sy = (1 - sh[0].uv.y) * 640;
+              if (sy > 88) {
+                const { ctx, tex } = app3D.sketch;
+                if (rigObj.lastSketch) {
+                  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 10; ctx.lineCap = 'round';
+                  ctx.beginPath(); ctx.moveTo(rigObj.lastSketch[0], rigObj.lastSketch[1]); ctx.lineTo(sx, sy); ctx.stroke();
+                  tex.needsUpdate = true;
+                }
+                rigObj.lastSketch = [sx, sy];
+              } else { rigObj.lastSketch = null; }
+            } else { rigObj.lastSketch = null; }
+          } else { rigObj.lastSketch = null; }
+        }
+
         if (isPinching && !rigObj.wasPinching) {
           tmpRay.setFromCamera(tmpNdc, camera);
-          const hits = tmpRay.intersectObjects(interactive);
+          const visibleInteractive = interactive.filter((o) => o.visible);
+          const hits = tmpRay.intersectObjects(visibleInteractive);
           let chosenObj = null;
           let hitPoint = null;
           if (hits.length) {
             chosenObj = hits[0].object;
             hitPoint = hits[0].point;
           } else {
-            // Forgiving edge grab: catch nearest window within 0.85m of pinch ray
+            // Forgiving edge grab: catch nearest VISIBLE window within 0.85m of pinch ray
             let bestDist = 0.85;
-            for (let i = 0; i < interactive.length; i++) {
-              const cand = interactive[i];
+            for (let i = 0; i < visibleInteractive.length; i++) {
+              const cand = visibleInteractive[i];
               const d = tmpRay.ray.distanceToPoint(cand.position);
               if (d < bestDist) {
                 bestDist = d;
@@ -893,6 +1086,14 @@
       rig.add(mesh);
       interactive.push(mesh);
     });
+
+    // Instantiate 3D World-Space Apps (all pinch-movable in 3D space!)
+    app3D.menu = createCanvasWindow(1.48, 0.92, 1024, 640);
+    app3D.pong = createCanvasWindow(1.48, 0.92, 1024, 640);
+    app3D.sketch = createCanvasWindow(1.48, 0.92, 1024, 640);
+    app3D.clock = createCanvasWindow(1.36, 0.72, 1024, 540);
+    clearSketch3D();
+    [app3D.menu.mesh, app3D.pong.mesh, app3D.sketch.mesh, app3D.clock.mesh].forEach((m) => interactive.push(m));
 
     // Pointer drag orbit + tap raycast
     const raycaster = new THREE.Raycaster();
@@ -1168,6 +1369,8 @@
       }
 
       updateHands(performance.now(), dt);
+      updatePong3D();
+      updateClock3D();
 
       const grabbedObjs = new Set();
       grabbed.forEach((g) => grabbedObjs.add(g.obj));
