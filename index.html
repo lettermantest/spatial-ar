@@ -181,7 +181,7 @@
     scene.add(camera);
 
     // Stereo VR cameras (side-by-side eyes)
-    const IPD = 0.064;
+    const IPD = 0.045;
     const leftEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
     const rightEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
     let vrMode = false;
@@ -193,6 +193,7 @@
       if (vrMode && !gyroOn && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
         toggleGyro();
       }
+      resetBall();
       if (!vrMode) {
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
@@ -252,26 +253,26 @@
 
     // Interactive bouncy ball living in camera view space (same depth as hands)
     const BALL_Z = -0.72;
-    const BALL_RADIUS = 0.052;
+    const BALL_RADIUS = 0.068;
     const ballMat = new THREE.MeshPhysicalMaterial({
-      color: 0x38bdf8,
-      emissive: 0x0ea5e9,
-      emissiveIntensity: 0.35,
-      metalness: 0.12,
-      roughness: 0.18,
+      color: 0xfb923c,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.55,
+      metalness: 0.1,
+      roughness: 0.16,
       clearcoat: 1,
-      clearcoatRoughness: 0.06,
+      clearcoatRoughness: 0.05,
     });
     const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_RADIUS, 28, 28), ballMat);
     const ballPos = new THREE.Vector3(0, 0.12, BALL_Z);
-    const ballVel = new THREE.Vector3(0.18, 0.35, 0);
+    const ballVel = new THREE.Vector3(0.14, 0.25, 0);
     let ballFlash = 0;
     ball.position.copy(ballPos);
     camera.add(ball);
 
     function resetBall() {
-      ballPos.set(0, 0.18, BALL_Z);
-      ballVel.set((Math.random() - 0.5) * 0.28, 0.25, 0);
+      ballPos.set(0, 0.16, BALL_Z);
+      ballVel.set((Math.random() - 0.5) * 0.22, 0.22, 0);
       ballFlash = 0;
     }
 
@@ -281,27 +282,27 @@
     const tmpJointVel = new THREE.Vector3();
 
     function updateBall(dt) {
-      const aspect = window.innerWidth / window.innerHeight;
-      const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * Math.abs(BALL_Z);
-      const halfW = halfH * aspect;
+      const proj = getActiveProjection();
+      const halfH = Math.tan(THREE.MathUtils.degToRad(proj.fov * 0.5)) * Math.abs(BALL_Z);
+      const halfW = halfH * proj.aspect;
 
       // Gravity + slight air drag
-      ballVel.y -= 1.35 * dt;
+      ballVel.y -= 1.25 * dt;
       ballVel.multiplyScalar(0.996);
       ballPos.addScaledVector(ballVel, dt);
 
-      // Keep ball inside visible frustum
-      const minX = -halfW + BALL_RADIUS;
-      const maxX = halfW - BALL_RADIUS;
-      const minY = -halfH + BALL_RADIUS + 0.04;
-      const maxY = halfH - BALL_RADIUS;
+      // Keep ball strictly inside visible viewport (mono OR VR half-screen eye!)
+      const minX = -halfW + BALL_RADIUS * 1.15;
+      const maxX = halfW - BALL_RADIUS * 1.15;
+      const minY = -halfH + BALL_RADIUS * 1.2 + 0.08;
+      const maxY = halfH - BALL_RADIUS * 1.15;
 
       if (ballPos.x < minX) { ballPos.x = minX; ballVel.x = Math.abs(ballVel.x) * 0.82; }
       if (ballPos.x > maxX) { ballPos.x = maxX; ballVel.x = -Math.abs(ballVel.x) * 0.82; }
       if (ballPos.y > maxY) { ballPos.y = maxY; ballVel.y = -Math.abs(ballVel.y) * 0.78; }
       if (ballPos.y < minY) {
         ballPos.y = minY;
-        ballVel.y = Math.abs(ballVel.y) * 0.76;
+        ballVel.y = Math.abs(ballVel.y) * 0.8;
         if (Math.abs(ballVel.y) < 0.08) ballVel.y = 0;
       }
 
@@ -373,10 +374,10 @@
         ballFlash *= 0.86;
         const s = 1 + ballFlash * 0.18;
         ball.scale.set(s, s, s);
-        ballMat.emissiveIntensity = 0.35 + ballFlash * 1.4;
+        ballMat.emissiveIntensity = 0.55 + ballFlash * 1.4;
       } else {
         ball.scale.set(1, 1, 1);
-        ballMat.emissiveIntensity = 0.35;
+        ballMat.emissiveIntensity = 0.55;
       }
     }
 
@@ -408,14 +409,52 @@
       return handLandmarker;
     }
 
+    // Active projection params match whichever camera is rendering (mono vs VR eye)
+    function getActiveProjection() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      if (vrMode) {
+        return { fov: 62, aspect: (w * 0.5) / h, viewW: w * 0.5, viewH: h };
+      }
+      return { fov: 58, aspect: w / h, viewW: w, viewH: h };
+    }
+
+    // Exact object-fit: cover mapping from MediaPipe normalized video [0..1]
+    // to visible viewport NDC [-1..1], then placed on the camera ray at dist.
     function landmarkToCameraSpace(lm, dist) {
-      const aspect = window.innerWidth / window.innerHeight;
-      const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * dist;
-      const halfW = halfH * aspect;
-      const x = (lm.x * 2 - 1) * halfW;
-      const y = (1 - lm.y * 2) * halfH;
-      const z = -dist - lm.z * 0.55;
-      return new THREE.Vector3(x, y, z);
+      const proj = getActiveProjection();
+      const vw = camEl.videoWidth || proj.viewW;
+      const vh = camEl.videoHeight || proj.viewH;
+      const scale = Math.max(proj.viewW / vw, proj.viewH / vh);
+      const dispW = vw * scale;
+      const dispH = vh * scale;
+      const offX = (proj.viewW - dispW) * 0.5;
+      const offY = (proj.viewH - dispH) * 0.5;
+
+      const px = lm.x * dispW + offX;
+      const py = lm.y * dispH + offY;
+
+      const ndcX = (px / proj.viewW) * 2 - 1;
+      const ndcY = 1 - (py / proj.viewH) * 2;
+
+      const halfH = Math.tan(THREE.MathUtils.degToRad(proj.fov * 0.5)) * dist;
+      const halfW = halfH * proj.aspect;
+      // Keep landmark tightly on its pixel ray so joints stay locked on real fingers
+      return new THREE.Vector3(ndcX * halfW, ndcY * halfH, -dist);
+    }
+
+    function landmarkToNDC(lm) {
+      const proj = getActiveProjection();
+      const vw = camEl.videoWidth || proj.viewW;
+      const vh = camEl.videoHeight || proj.viewH;
+      const scale = Math.max(proj.viewW / vw, proj.viewH / vh);
+      const dispW = vw * scale;
+      const dispH = vh * scale;
+      const offX = (proj.viewW - dispW) * 0.5;
+      const offY = (proj.viewH - dispH) * 0.5;
+      const px = lm.x * dispW + offX;
+      const py = lm.y * dispH + offY;
+      return { x: (px / proj.viewW) * 2 - 1, y: 1 - (py / proj.viewH) * 2 };
     }
 
     function updateHands(nowMs) {
@@ -441,7 +480,14 @@
           continue;
         }
         rigObj.root.visible = true;
-        const pts = lms.map((lm) => landmarkToCameraSpace(lm, baseDist));
+        const rawPts = lms.map((lm) => landmarkToCameraSpace(lm, baseDist));
+        let pts;
+        if (rigObj.currPts) {
+          // Smooth landmarks slightly to remove frame-to-frame jitter
+          pts = rawPts.map((p, i) => rigObj.currPts[i].clone().lerp(p, 0.5));
+        } else {
+          pts = rawPts;
+        }
         rigObj.prevPts = rigObj.currPts;
         rigObj.prevTime = rigObj.currTime;
         rigObj.currPts = pts;
@@ -472,9 +518,9 @@
         rigObj.joints[8].material = isPinching ? pinchMat : tipMat;
 
         if (isPinching && !rigObj.wasPinching) {
-          const nx = ((lms[4].x + lms[8].x) * 0.5) * 2 - 1;
-          const ny = 1 - ((lms[4].y + lms[8].y) * 0.5) * 2;
-          pointer.set(nx, ny);
+          const n4 = landmarkToNDC(lms[4]);
+          const n8 = landmarkToNDC(lms[8]);
+          pointer.set((n4.x + n8.x) * 0.5, (n4.y + n8.y) * 0.5);
           raycaster.setFromCamera(pointer, camera);
           const hits = raycaster.intersectObjects(interactive);
           if (hits.length) hits[0].object.userData.pulse = 1;
