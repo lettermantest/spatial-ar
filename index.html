@@ -650,19 +650,19 @@
             rigObj.hasSmoothNdc = true;
           }
 
-          // Hand-size normalized pinch distance with wide hysteresis + 3-frame drop grace
+          // Forgiving hand-size normalized pinch distance with wide hysteresis + 4-frame drop grace
           const handScale = Math.max(0.05, rigObj.targetPts[0].distanceTo(rigObj.targetPts[9]));
           rigObj.handScale = handScale;
           const pinchRatio = rigObj.targetPts[4].distanceTo(rigObj.targetPts[8]) / handScale;
           if (!rigObj.isPinching) {
-            if (pinchRatio < 0.44) {
+            if (pinchRatio < 0.50) {
               rigObj.isPinching = true;
               rigObj.releaseFrames = 0;
             }
           } else {
-            if (pinchRatio > 0.64) {
+            if (pinchRatio > 0.72) {
               rigObj.releaseFrames++;
-              if (rigObj.releaseFrames >= 3) {
+              if (rigObj.releaseFrames >= 4) {
                 rigObj.isPinching = false;
                 rigObj.releaseFrames = 0;
               }
@@ -703,46 +703,42 @@
         rigObj.cursorMat.color.setHex(rigObj.isPinching ? 0x4ade80 : 0xffffff);
         rigObj.cursorMat.opacity = rigObj.isPinching ? 0.95 : 0.68;
 
-        // Only render full bones/joints mesh when showSkeleton is on
-        for (let i = 0; i < 21; i++) {
-          rigObj.joints[i].visible = showSkeleton;
-          if (showSkeleton) rigObj.joints[i].position.copy(pts[i]);
-        }
-        for (let bIdx = 0; bIdx < HAND_CONNECTIONS.length; bIdx++) {
-          const bone = rigObj.bones[bIdx];
-          bone.visible = showSkeleton;
-          if (showSkeleton) {
-            const [a, b] = HAND_CONNECTIONS[bIdx];
-            const pA = pts[a];
-            const pB = pts[b];
-            tmpMid.addVectors(pA, pB).multiplyScalar(0.5);
-            tmpDir.subVectors(pB, pA);
-            const len = tmpDir.length();
-            bone.position.copy(tmpMid);
-            bone.scale.set(1, Math.max(len, 0.001), 1);
-            if (len > 0.0001) bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
-          }
-        }
-
         const isPinching = rigObj.isPinching;
         const handScale = rigObj.handScale;
 
         if (isPinching && !rigObj.wasPinching) {
           tmpRay.setFromCamera(tmpNdc, camera);
           const hits = tmpRay.intersectObjects(interactive);
+          let chosenObj = null;
+          let hitPoint = null;
           if (hits.length) {
-            const obj = hits[0].object;
-            const startDist = Math.max(1.0, obj.position.distanceTo(camera.position));
-            const grabOffset = obj.position.clone().sub(hits[0].point);
-            obj.userData.pulse = 1;
-            obj.userData.placed = true;
+            chosenObj = hits[0].object;
+            hitPoint = hits[0].point;
+          } else {
+            // Forgiving edge grab: catch nearest window within 0.85m of pinch ray
+            let bestDist = 0.85;
+            for (let i = 0; i < interactive.length; i++) {
+              const cand = interactive[i];
+              const d = tmpRay.ray.distanceToPoint(cand.position);
+              if (d < bestDist) {
+                bestDist = d;
+                chosenObj = cand;
+                hitPoint = cand.position;
+              }
+            }
+          }
+          if (chosenObj) {
+            const startDist = Math.max(1.0, chosenObj.position.distanceTo(camera.position));
+            const grabOffset = chosenObj.position.clone().sub(hitPoint);
+            chosenObj.userData.pulse = 1;
+            chosenObj.userData.placed = true;
             grabbed.set(hIdx, {
-              obj,
+              obj: chosenObj,
               dist: startDist,
               startDist,
               startHandScale: handScale,
               offset: grabOffset,
-              lastTarget: obj.position.clone(),
+              lastTarget: chosenObj.position.clone(),
             });
           } else if (nowMs > airPinchCooldown) {
             // Pinching empty air toggles the Vision Pro-style App Launcher!
@@ -778,8 +774,32 @@
           grabbed.delete(hIdx);
         }
 
-        // Turn both thumb & index fingers grey while actually pinching/holding something
+        // Always update & show thumb + index fingers in GREY while holding a window,
+        // even when the full skeleton toggle is turned off.
         const isHolding = grabbed.has(hIdx);
+        for (let i = 0; i < 21; i++) {
+          const isPinchFinger = i >= 1 && i <= 8;
+          const vis = showSkeleton || (isHolding && isPinchFinger);
+          rigObj.joints[i].visible = vis;
+          if (vis) rigObj.joints[i].position.copy(pts[i]);
+        }
+        for (let bIdx = 0; bIdx < HAND_CONNECTIONS.length; bIdx++) {
+          const isPinchBone = bIdx <= 7;
+          const vis = showSkeleton || (isHolding && isPinchBone);
+          const bone = rigObj.bones[bIdx];
+          bone.visible = vis;
+          if (vis) {
+            const [a, b] = HAND_CONNECTIONS[bIdx];
+            const pA = pts[a];
+            const pB = pts[b];
+            tmpMid.addVectors(pA, pB).multiplyScalar(0.5);
+            tmpDir.subVectors(pB, pA);
+            const len = tmpDir.length();
+            bone.position.copy(tmpMid);
+            bone.scale.set(1, Math.max(len, 0.001), 1);
+            if (len > 0.0001) bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
+          }
+        }
         for (let jIdx = 1; jIdx <= 8; jIdx++) {
           const isTip = jIdx === 4 || jIdx === 8;
           rigObj.joints[jIdx].material = isHolding ? pinchMat : (isTip ? tipMat : jointMat);
