@@ -251,12 +251,22 @@
         root.add(m);
         return m;
       });
+      const cursorMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.72 });
+      const cursor = new THREE.Mesh(new THREE.RingGeometry(0.011, 0.017, 24), cursorMat);
+      cursor.visible = false;
+      root.add(cursor);
       handGroup.add(root);
       return {
         root,
         joints,
         bones,
+        cursor,
+        cursorMat,
         wasPinching: false,
+        isPinching: false,
+        releaseFrames: 0,
+        smoothNdc: new THREE.Vector2(),
+        hasSmoothNdc: false,
         prevPts: null,
         currPts: null,
         prevTime: 0,
@@ -388,8 +398,11 @@
         const lms = hands[hIdx];
         if (!lms) {
           rigObj.root.visible = false;
+          rigObj.cursor.visible = false;
           rigObj.wasPinching = false;
           rigObj.isPinching = false;
+          rigObj.releaseFrames = 0;
+          rigObj.hasSmoothNdc = false;
           rigObj.prevPts = null;
           rigObj.currPts = null;
           grabbed.delete(hIdx);
@@ -414,12 +427,34 @@
         rigObj.currPts = pts;
         rigObj.currTime = nowMs;
 
-        // Pinch state (with hysteresis so grabbing doesn't drop easily)
-        const pinchDist = pts[4].distanceTo(pts[8]);
-        const threshold = rigObj.isPinching ? 0.072 : 0.052;
-        rigObj.isPinching = pinchDist < threshold;
+        // Hand-size normalized pinch distance with wide hysteresis + 3-frame drop grace
+        const handScale = Math.max(0.05, pts[0].distanceTo(pts[9]));
+        const pinchRatio = pts[4].distanceTo(pts[8]) / handScale;
+        if (!rigObj.isPinching) {
+          if (pinchRatio < 0.44) {
+            rigObj.isPinching = true;
+            rigObj.releaseFrames = 0;
+          }
+        } else {
+          if (pinchRatio > 0.64) {
+            rigObj.releaseFrames++;
+            if (rigObj.releaseFrames >= 3) {
+              rigObj.isPinching = false;
+              rigObj.releaseFrames = 0;
+            }
+          } else {
+            rigObj.releaseFrames = 0;
+          }
+        }
 
-        // Always track for ball collision/pinch; only render mesh when showSkeleton is on
+        // Always update the subtle pinch aim cursor (stays visible even if Skeleton is hidden)
+        rigObj.cursor.visible = true;
+        rigObj.cursor.position.copy(pts[4]).add(pts[8]).multiplyScalar(0.5);
+        rigObj.cursor.scale.setScalar(rigObj.isPinching ? 0.78 : 1.0);
+        rigObj.cursorMat.color.setHex(rigObj.isPinching ? 0x4ade80 : 0xffffff);
+        rigObj.cursorMat.opacity = rigObj.isPinching ? 0.95 : 0.68;
+
+        // Only render full bones/joints mesh when showSkeleton is on
         rigObj.joints.forEach((j) => { j.visible = showSkeleton; });
         rigObj.bones.forEach((b) => { b.visible = showSkeleton; });
 
@@ -443,29 +478,42 @@
           });
         }
 
-        // Pinch to grab & move any floating card or orb aside
+        // Smooth pinch NDC so dragging feels buttery & locked to where you grabbed
         const isPinching = rigObj.isPinching;
         rigObj.joints[4].material = isPinching ? pinchMat : tipMat;
         rigObj.joints[8].material = isPinching ? pinchMat : tipMat;
 
         const n4 = landmarkToNDC(lms[4]);
         const n8 = landmarkToNDC(lms[8]);
-        tmpNdc.set((n4.x + n8.x) * 0.5, (n4.y + n8.y) * 0.5);
+        const rawX = (n4.x + n8.x) * 0.5;
+        const rawY = (n4.y + n8.y) * 0.5;
+        if (!rigObj.hasSmoothNdc) {
+          rigObj.smoothNdc.set(rawX, rawY);
+          rigObj.hasSmoothNdc = true;
+        } else {
+          const moveDist = Math.hypot(rawX - rigObj.smoothNdc.x, rawY - rigObj.smoothNdc.y);
+          const ndcAlpha = THREE.MathUtils.clamp(0.22 + moveDist * 1.4, 0.22, 0.72);
+          rigObj.smoothNdc.x += (rawX - rigObj.smoothNdc.x) * ndcAlpha;
+          rigObj.smoothNdc.y += (rawY - rigObj.smoothNdc.y) * ndcAlpha;
+        }
+        tmpNdc.copy(rigObj.smoothNdc);
 
         if (isPinching && !rigObj.wasPinching) {
           tmpRay.setFromCamera(tmpNdc, camera);
           const hits = tmpRay.intersectObjects(interactive);
           if (hits.length) {
             const obj = hits[0].object;
+            const dist = Math.max(1.2, obj.position.distanceTo(camera.position));
+            const grabOffset = obj.position.clone().sub(hits[0].point);
             obj.userData.pulse = 1;
-            grabbed.set(hIdx, { obj, dist: Math.max(1.2, obj.position.distanceTo(camera.position)) });
+            grabbed.set(hIdx, { obj, dist, offset: grabOffset });
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
           tmpRay.setFromCamera(tmpNdc, camera);
           tmpGrabDir.copy(tmpRay.ray.direction).multiplyScalar(g.dist);
-          tmpGrabWorld.copy(camera.position).add(tmpGrabDir);
-          g.obj.position.lerp(tmpGrabWorld, 0.45);
+          tmpGrabWorld.copy(camera.position).add(tmpGrabDir).add(g.offset);
+          g.obj.position.lerp(tmpGrabWorld, 0.28);
           g.obj.userData.baseY = g.obj.position.y;
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
           if (g.obj === orb) {
