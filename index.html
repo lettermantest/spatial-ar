@@ -116,7 +116,7 @@
     }
   </style>
 </head>
-<body>
+<body class="vr">
   <div id="backdrop"></div>
   <video id="cam" playsinline autoplay muted></video>
   <video id="cam-r" playsinline autoplay muted></video>
@@ -128,13 +128,11 @@
     <span id="mode-label">Starting Camera &amp; Hands…</span>
   </div>
   <div id="status-err"></div>
-  <div id="reticle-hint">Rotate landscape &amp; tap VR for headset split-screen</div>
+  <div id="reticle-hint">Tap anywhere once to enable camera &amp; motion</div>
 
   <nav id="dock" class="glass" aria-label="Controls">
-    <button id="btn-vr" class="pill">VR</button>
-    <button id="btn-cam" class="pill">AR Camera</button>
     <button id="btn-hands" class="pill">Hands</button>
-    <button id="btn-gyro" class="pill">Gyro</button>
+    <button id="btn-skel" class="pill active">Skeleton</button>
     <button id="btn-reset" class="pill">Reset</button>
   </nav>
 
@@ -157,10 +155,8 @@
     const dotEl = document.getElementById('dot');
     const modeLabel = document.getElementById('mode-label');
     const errEl = document.getElementById('status-err');
-    const btnVr = document.getElementById('btn-vr');
-    const btnCam = document.getElementById('btn-cam');
     const btnHands = document.getElementById('btn-hands');
-    const btnGyro = document.getElementById('btn-gyro');
+    const btnSkel = document.getElementById('btn-skel');
     const btnReset = document.getElementById('btn-reset');
     const canvas = document.getElementById('scene');
 
@@ -180,26 +176,12 @@
     camera.position.set(0, 0, 0);
     scene.add(camera);
 
-    // Stereo VR cameras (side-by-side eyes)
+    // Stereo VR cameras (side-by-side eyes) — ON by default
     const IPD = 0.045;
     const leftEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
     const rightEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
-    let vrMode = false;
-
-    function toggleVR() {
-      vrMode = !vrMode;
-      document.body.classList.toggle('vr', vrMode);
-      btnVr.classList.toggle('active', vrMode);
-      if (vrMode && !gyroOn && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-        toggleGyro();
-      }
-      resetBall();
-      if (!vrMode) {
-        renderer.setScissorTest(false);
-        renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
-      }
-      updateStatus();
-    }
+    const vrMode = true;
+    let showSkeleton = true;
 
     // Real-time 3D hand skeleton rig attached to camera view space
     const HAND_CONNECTIONS = [
@@ -493,23 +475,29 @@
         rigObj.currPts = pts;
         rigObj.currTime = nowMs;
 
-        for (let i = 0; i < 21; i++) {
-          rigObj.joints[i].position.copy(pts[i]);
-        }
+        // Always track for ball collision/pinch; only render mesh when showSkeleton is on
+        rigObj.joints.forEach((j) => { j.visible = showSkeleton; });
+        rigObj.bones.forEach((b) => { b.visible = showSkeleton; });
 
-        HAND_CONNECTIONS.forEach(([a, b], bIdx) => {
-          const pA = pts[a];
-          const pB = pts[b];
-          const bone = rigObj.bones[bIdx];
-          tmpMid.addVectors(pA, pB).multiplyScalar(0.5);
-          tmpDir.subVectors(pB, pA);
-          const len = tmpDir.length();
-          bone.position.copy(tmpMid);
-          bone.scale.set(1, Math.max(len, 0.001), 1);
-          if (len > 0.0001) {
-            bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
+        if (showSkeleton) {
+          for (let i = 0; i < 21; i++) {
+            rigObj.joints[i].position.copy(pts[i]);
           }
-        });
+
+          HAND_CONNECTIONS.forEach(([a, b], bIdx) => {
+            const pA = pts[a];
+            const pB = pts[b];
+            const bone = rigObj.bones[bIdx];
+            tmpMid.addVectors(pA, pB).multiplyScalar(0.5);
+            tmpDir.subVectors(pB, pA);
+            const len = tmpDir.length();
+            bone.position.copy(tmpMid);
+            bone.scale.set(1, Math.max(len, 0.001), 1);
+            if (len > 0.0001) {
+              bone.quaternion.setFromUnitVectors(yAxis, tmpDir.normalize());
+            }
+          });
+        }
 
         // Pinch gesture (thumb tip #4 to index tip #8) triggers nearest card pulse
         const pinchDist = pts[4].distanceTo(pts[8]);
@@ -698,7 +686,6 @@
         gyroBaseAlpha = null;
         window.addEventListener('deviceorientation', onOrientation);
         gyroOn = true;
-        btnGyro.classList.add('active');
         updateStatus();
       } catch {}
     }
@@ -708,7 +695,6 @@
       if (gyroOn) {
         window.removeEventListener('deviceorientation', onOrientation);
         gyroOn = false; gyroBaseAlpha = null;
-        btnGyro.classList.remove('active');
         updateStatus();
         return;
       }
@@ -723,7 +709,6 @@
         gyroBaseAlpha = null;
         window.addEventListener('deviceorientation', onOrientation);
         gyroOn = true;
-        btnGyro.classList.add('active');
         updateStatus();
       } catch (err) {
         showErr('Gyro unavailable here (needs HTTPS on iPhone).');
@@ -806,7 +791,6 @@
         camEl.classList.remove('on');
         camREl.classList.remove('on');
         backdropEl.classList.remove('hidden');
-        btnCam.classList.remove('active');
         updateStatus();
         return;
       }
@@ -822,10 +806,9 @@
         camEl.classList.add('on');
         camREl.classList.add('on');
         backdropEl.classList.add('hidden');
-        btnCam.classList.add('active');
         updateStatus();
       } catch (err) {
-        showErr('Tap AR Camera or Hands to allow camera access.');
+        showErr('Tap Hands or anywhere to allow camera access.');
       }
     }
 
@@ -862,15 +845,21 @@
       const ar = Boolean(stream);
       dotEl.classList.toggle('live', ar || gyroOn || handsOn);
       const parts = [vrMode ? 'VR Split' : (ar ? lensLabel : 'Spatial VR')];
-      if (handsOn) parts.push('Hands On');
+      if (handsOn) parts.push(showSkeleton ? 'Hands + Skeleton' : 'Hands (Hidden)');
       parts.push(gyroOn ? 'Gyro On' : 'Drag to Look');
       modeLabel.textContent = parts.join(' · ');
     }
 
-    btnVr.addEventListener('click', toggleVR);
-    btnCam.addEventListener('click', toggleCamera);
     btnHands.addEventListener('click', toggleHands);
-    btnGyro.addEventListener('click', toggleGyro);
+    btnSkel.addEventListener('click', () => {
+      showSkeleton = !showSkeleton;
+      btnSkel.classList.toggle('active', showSkeleton);
+      handRigs.forEach((h) => {
+        h.joints.forEach((j) => { j.visible = showSkeleton; });
+        h.bones.forEach((b) => { b.visible = showSkeleton; });
+      });
+      updateStatus();
+    });
     btnReset.addEventListener('click', () => {
       yaw = 0; pitch = 0; gyroBaseAlpha = null;
       camera.quaternion.identity();
@@ -952,6 +941,7 @@
     enableGyroAuto();
     window.addEventListener('pointerdown', () => {
       if (!gyroOn) enableGyroAuto();
+      if (!stream) toggleHands();
     }, { once: true });
     toggleHands();
   </script>
