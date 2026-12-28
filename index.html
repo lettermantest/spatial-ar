@@ -147,7 +147,7 @@
     <span id="mode-label">Starting Camera &amp; Hands…</span>
   </div>
   <div id="status-err"></div>
-  <div id="reticle-hint">Pinch any window or orb to grab and move it aside</div>
+  <div id="reticle-hint">Pinch any window to grab, move, push or pull it</div>
   <div id="gyro-banner" class="glass" style="position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:6;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;">Tap screen to enable head tracking</div>
 
   <nav id="dock" class="glass" aria-label="Controls">
@@ -293,9 +293,6 @@
         mesh.rotation.set(0, s.ry, 0);
         mesh.userData.baseY = s.y;
       });
-      orb.position.set(0, -0.62, -2.75);
-      orb.userData.baseY = -0.62;
-      ring.position.set(0, -0.62, -2.78);
       grabbed.clear();
     }
 
@@ -531,9 +528,6 @@
           g.obj.position.lerp(tmpGrabWorld, 0.28);
           g.obj.userData.baseY = g.obj.position.y;
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
-          if (g.obj === orb) {
-            ring.position.set(orb.position.x, orb.position.y, orb.position.z - 0.03);
-          }
         } else if (!isPinching && grabbed.has(hIdx)) {
           grabbed.delete(hIdx);
         }
@@ -618,27 +612,6 @@
       rig.add(mesh);
       interactive.push(mesh);
     });
-
-    // Centerpiece iridescent spatial orb below the main card
-    const orbGeo = new THREE.TorusKnotGeometry(0.14, 0.045, 96, 16);
-    const orbMat = new THREE.MeshPhysicalMaterial({
-      color: 0xa5b4fc, metalness: 0.25, roughness: 0.12,
-      transmission: 0.45, transparent: true, opacity: 0.92,
-      clearcoat: 1, clearcoatRoughness: 0.08,
-    });
-    const orb = new THREE.Mesh(orbGeo, orbMat);
-    orb.position.set(0, -0.62, -2.75);
-    orb.userData = { baseY: -0.62, phase: 0.7, pulse: 0 };
-    rig.add(orb);
-    interactive.push(orb);
-
-    // Subtle spatial ring halo
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.32, 0.345, 64),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
-    );
-    ring.position.set(0, -0.62, -2.78);
-    rig.add(ring);
 
     // Pointer drag orbit + tap raycast
     const raycaster = new THREE.Raycaster();
@@ -931,10 +904,6 @@
           obj.scale.set(1, 1, 1);
         }
       });
-      orb.rotation.x = t * 0.45;
-      orb.rotation.y = t * 0.7;
-      ring.rotation.z = -t * 0.25;
-
       if (vrMode) {
         const w = window.innerWidth;
         const h = window.innerHeight;
