@@ -40,7 +40,6 @@
     }
     body.vr #vr-divider { display: block; }
     body.vr #hud-top, body.vr #reticle-hint { display: none; }
-    body.vr #dock { bottom: calc(env(safe-area-inset-bottom) + 8px); padding: 4px; opacity: 0.72; }
     body.vr button.pill { padding: 7px 10px; font-size: 11px; }
     #backdrop {
       position: fixed; inset: 0; z-index: 0;
@@ -90,11 +89,31 @@
     }
     #dock {
       position: fixed;
-      bottom: calc(env(safe-area-inset-bottom) + 18px);
-      left: 50%; transform: translateX(-50%);
-      z-index: 3; display: flex; gap: 8px; padding: 8px;
-      border-radius: 999px; max-width: calc(100% - 20px);
+      bottom: calc(env(safe-area-inset-bottom) + 14px);
+      left: 50%;
+      transform: translate(-50%, 24px);
+      opacity: 0; pointer-events: none;
+      z-index: 5; display: flex; gap: 8px; padding: 6px;
+      border-radius: 999px; max-width: calc(100% - 76px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
     }
+    #dock.open {
+      opacity: 1; pointer-events: auto;
+      transform: translate(-50%, 0);
+    }
+    body.vr #dock { bottom: calc(env(safe-area-inset-bottom) + 10px); padding: 4px; }
+    #dock-toggle {
+      position: fixed;
+      right: calc(env(safe-area-inset-right) + 12px);
+      bottom: calc(env(safe-area-inset-bottom) + 12px);
+      z-index: 6; width: 38px; height: 38px; border-radius: 50%;
+      appearance: none; cursor: pointer;
+      color: var(--glass-text); font: 600 18px/1 -apple-system, BlinkMacSystemFont, sans-serif;
+      display: flex; align-items: center; justify-content: center;
+      transition: transform 0.2s ease, background 0.15s ease;
+    }
+    #dock-toggle:active { transform: scale(0.92); }
+    #dock-toggle.open { transform: rotate(180deg); }
     button.pill {
       appearance: none; border: 1px solid transparent; cursor: pointer;
       background: rgba(255, 255, 255, 0.10); color: var(--glass-text);
@@ -135,6 +154,7 @@
     <button id="btn-skel" class="pill active">Skeleton</button>
     <button id="btn-reset" class="pill">Reset</button>
   </nav>
+  <button id="dock-toggle" class="glass" aria-label="Show controls">↑</button>
 
   <script type="importmap">
     {
@@ -158,7 +178,14 @@
     const btnHands = document.getElementById('btn-hands');
     const btnSkel = document.getElementById('btn-skel');
     const btnReset = document.getElementById('btn-reset');
+    const dockEl = document.getElementById('dock');
+    const dockToggle = document.getElementById('dock-toggle');
     const canvas = document.getElementById('scene');
+
+    dockToggle.addEventListener('click', () => {
+      const open = dockEl.classList.toggle('open');
+      dockToggle.classList.toggle('open', open);
+    });
 
     function showErr(msg) {
       errEl.textContent = msg;
@@ -171,15 +198,17 @@
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setClearColor(0x000000, 0);
 
+    const MONO_FOV = 74;
+    const VR_FOV = 78;
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 50);
+    const camera = new THREE.PerspectiveCamera(MONO_FOV, window.innerWidth / window.innerHeight, 0.05, 50);
     camera.position.set(0, 0, 0);
     scene.add(camera);
 
-    // Stereo VR cameras (side-by-side eyes) — ON by default
+    // Stereo VR cameras (side-by-side eyes) — ON by default, zoomed out wider
     const IPD = 0.045;
-    const leftEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
-    const rightEye = new THREE.PerspectiveCamera(62, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
+    const leftEye = new THREE.PerspectiveCamera(VR_FOV, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
+    const rightEye = new THREE.PerspectiveCamera(VR_FOV, (window.innerWidth * 0.5) / window.innerHeight, 0.05, 50);
     const vrMode = true;
     let showSkeleton = true;
 
@@ -233,9 +262,10 @@
       };
     });
 
-    // Interactive bouncy ball living in camera view space (same depth as hands)
-    const BALL_Z = -0.72;
-    const BALL_RADIUS = 0.068;
+    // Interactive holdable bouncy ball in WORLD space so it stays put when you look away & back
+    const BALL_RADIUS = 0.072;
+    const HAND_DEPTH = 0.85;
+    const WORLD_FLOOR_Y = -0.82;
     const ballMat = new THREE.MeshPhysicalMaterial({
       color: 0xfb923c,
       emissive: 0xea580c,
@@ -246,15 +276,28 @@
       clearcoatRoughness: 0.05,
     });
     const ball = new THREE.Mesh(new THREE.SphereGeometry(BALL_RADIUS, 28, 28), ballMat);
-    const ballPos = new THREE.Vector3(0, 0.12, BALL_Z);
-    const ballVel = new THREE.Vector3(0.14, 0.25, 0);
+    const ballPos = new THREE.Vector3(0, 0.08, -1.25);
+    const ballVel = new THREE.Vector3(0.08, 0.15, 0);
     let ballFlash = 0;
+    let grabbedBy = -1; // hand index holding ball, or -1
     ball.position.copy(ballPos);
-    camera.add(ball);
+    scene.add(ball);
+
+    // Subtle ground shadow ring directly under the ball so depth on the "floor" reads clearly
+    const ballShadow = new THREE.Mesh(
+      new THREE.RingGeometry(0.03, 0.095, 32),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
+    );
+    ballShadow.rotation.x = -Math.PI / 2;
+    ballShadow.position.set(ballPos.x, WORLD_FLOOR_Y + 0.004, ballPos.z);
+    scene.add(ballShadow);
 
     function resetBall() {
-      ballPos.set(0, 0.16, BALL_Z);
-      ballVel.set((Math.random() - 0.5) * 0.22, 0.22, 0);
+      const fwd = new THREE.Vector3(0, 0, -1.25).applyQuaternion(camera.quaternion);
+      ballPos.copy(camera.position).add(fwd);
+      ballPos.y = Math.max(WORLD_FLOOR_Y + BALL_RADIUS + 0.35, ballPos.y + 0.12);
+      ballVel.set(0, 0.15, 0);
+      grabbedBy = -1;
       ballFlash = 0;
     }
 
@@ -262,37 +305,66 @@
     const tmpPrevPalm = new THREE.Vector3();
     const tmpHitNormal = new THREE.Vector3();
     const tmpJointVel = new THREE.Vector3();
+    const tmpWorldPt = new THREE.Vector3();
+    const tmpPrevWorldPt = new THREE.Vector3();
+    const tmpPinchWorld = new THREE.Vector3();
+    const tmpPinchVel = new THREE.Vector3();
+
+    function handPtToWorld(camLocalPt, out) {
+      return out.copy(camLocalPt).applyQuaternion(camera.quaternion).add(camera.position);
+    }
 
     function updateBall(dt) {
-      const proj = getActiveProjection();
-      const halfH = Math.tan(THREE.MathUtils.degToRad(proj.fov * 0.5)) * Math.abs(BALL_Z);
-      const halfW = halfH * proj.aspect;
+      // If held by a pinching hand, stick smoothly to the pinch midpoint
+      if (grabbedBy >= 0) {
+        const h = handRigs[grabbedBy];
+        if (!h || !h.root.visible || !h.isPinching || !h.currPts) {
+          // Released -> throw with hand velocity
+          if (h && h.pinchVel) {
+            ballVel.copy(h.pinchVel).clampLength(0, 3.2);
+          }
+          grabbedBy = -1;
+        } else {
+          tmpPinchWorld.copy(h.currPts[4]).add(h.currPts[8]).multiplyScalar(0.5);
+          handPtToWorld(tmpPinchWorld, tmpPinchWorld);
+          ballPos.lerp(tmpPinchWorld, 0.65);
+          ballVel.set(0, 0, 0);
+          ballMat.color.setHex(0x4ade80);
+          ballMat.emissive.setHex(0x16a34a);
+          ballMat.emissiveIntensity = 0.85;
+          ball.position.copy(ballPos);
+          ballShadow.position.set(ballPos.x, WORLD_FLOOR_Y + 0.004, ballPos.z);
+          return;
+        }
+      }
 
-      // Gravity + slight air drag
-      ballVel.y -= 1.25 * dt;
+      ballMat.color.setHex(0xfb923c);
+      ballMat.emissive.setHex(0xea580c);
+
+      // World-space gravity + gentle air drag (ball stays anchored in the room when you look away!)
+      ballVel.y -= 1.35 * dt;
       ballVel.multiplyScalar(0.996);
       ballPos.addScaledVector(ballVel, dt);
 
-      // Keep ball strictly inside visible viewport (mono OR VR half-screen eye!)
-      const minX = -halfW + BALL_RADIUS * 1.15;
-      const maxX = halfW - BALL_RADIUS * 1.15;
-      const minY = -halfH + BALL_RADIUS * 1.2 + 0.08;
-      const maxY = halfH - BALL_RADIUS * 1.15;
-
-      if (ballPos.x < minX) { ballPos.x = minX; ballVel.x = Math.abs(ballVel.x) * 0.82; }
-      if (ballPos.x > maxX) { ballPos.x = maxX; ballVel.x = -Math.abs(ballVel.x) * 0.82; }
-      if (ballPos.y > maxY) { ballPos.y = maxY; ballVel.y = -Math.abs(ballVel.y) * 0.78; }
+      // Rest & bounce on virtual ground plane
+      const minY = WORLD_FLOOR_Y + BALL_RADIUS;
       if (ballPos.y < minY) {
         ballPos.y = minY;
-        ballVel.y = Math.abs(ballVel.y) * 0.8;
-        if (Math.abs(ballVel.y) < 0.08) ballVel.y = 0;
+        ballVel.y = Math.abs(ballVel.y) * 0.78;
+        ballVel.x *= 0.9;
+        ballVel.z *= 0.9;
+        if (Math.abs(ballVel.y) < 0.09) ballVel.y = 0;
       }
 
-      // Gently pull Z back to hand plane so ball never drifts away
-      ballPos.z += (BALL_Z - ballPos.z) * Math.min(1, dt * 6);
-      ballVel.z = 0;
+      // Soft radial leash so ball can't roll infinitely far away (keeps it within ~3.8m)
+      const horizDist = Math.hypot(ballPos.x, ballPos.z);
+      if (horizDist > 3.8) {
+        const k = 3.8 / horizDist;
+        ballPos.x *= k; ballPos.z *= k;
+        ballVel.x *= -0.5; ballVel.z *= -0.5;
+      }
 
-      // Collide with every visible hand joint and palm center
+      // Collide & grab with every visible hand in world space
       for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
         const h = handRigs[hIdx];
         if (!h.root.visible || !h.currPts) continue;
@@ -300,61 +372,79 @@
         const prev = h.prevPts;
         const hdt = Math.max(0.008, (h.currTime - h.prevTime) / 1000);
 
-        // Build check list: all 21 joints + palm center
-        const hitPoints = [
-          { p: pts[0], q: prev ? prev[0] : null, r: 0.022 },
-          { p: pts[4], q: prev ? prev[4] : null, r: 0.020 },
-          { p: pts[8], q: prev ? prev[8] : null, r: 0.020 },
-          { p: pts[12], q: prev ? prev[12] : null, r: 0.020 },
-          { p: pts[16], q: prev ? prev[16] : null, r: 0.020 },
-          { p: pts[20], q: prev ? prev[20] : null, r: 0.020 },
-        ];
-        tmpPalm.set(0, 0, 0).add(pts[0]).add(pts[5]).add(pts[9]).add(pts[13]).add(pts[17]).multiplyScalar(0.2);
-        if (prev) {
-          tmpPrevPalm.set(0, 0, 0).add(prev[0]).add(prev[5]).add(prev[9]).add(prev[13]).add(prev[17]).multiplyScalar(0.2);
-          hitPoints.push({ p: tmpPalm, q: tmpPrevPalm, r: 0.052 });
-        } else {
-          hitPoints.push({ p: tmpPalm, q: null, r: 0.052 });
-        }
-
-        for (let i = 0; i < hitPoints.length; i++) {
-          const hp = hitPoints[i];
-          const minDist = BALL_RADIUS + hp.r;
-          tmpHitNormal.subVectors(ballPos, hp.p);
-          tmpHitNormal.z = 0;
-          const dist = tmpHitNormal.length();
-          if (dist < minDist) {
-            if (dist > 0.0001) tmpHitNormal.divideScalar(dist);
-            else tmpHitNormal.set(0, 1, 0);
-
-            ballPos.x = hp.p.x + tmpHitNormal.x * (minDist + 0.003);
-            ballPos.y = hp.p.y + tmpHitNormal.y * (minDist + 0.003);
-
-            if (hp.q) {
-              tmpJointVel.subVectors(hp.p, hp.q).divideScalar(hdt);
-              tmpJointVel.z = 0;
-              ballVel.x = ballVel.x * 0.35 + tmpJointVel.x * 0.85 + tmpHitNormal.x * 0.32;
-              ballVel.y = Math.max(0.55, ballVel.y * 0.25 + tmpJointVel.y * 0.9 + tmpHitNormal.y * 0.38);
-            } else {
-              ballVel.x = ballVel.x * 0.4 + tmpHitNormal.x * 0.45;
-              ballVel.y = Math.max(0.55, tmpHitNormal.y * 0.65);
-            }
-
-            // Clamp speed so fast swats feel snappy, not teleporty
-            const speed = ballVel.length();
-            if (speed > 2.2) ballVel.multiplyScalar(2.2 / speed);
+        // Pinch near the ball -> pick up and hold it!
+        if (h.isPinching) {
+          tmpPinchWorld.copy(pts[4]).add(pts[8]).multiplyScalar(0.5);
+          handPtToWorld(tmpPinchWorld, tmpPinchWorld);
+          if (tmpPinchWorld.distanceTo(ballPos) < BALL_RADIUS * 2.5) {
+            grabbedBy = hIdx;
             ballFlash = 1;
             break;
           }
         }
+
+        // Hit checks: palm center + fingertips + wrist
+        const hitIndices = [
+          { idx: 0, r: 0.025 }, { idx: 4, r: 0.024 }, { idx: 8, r: 0.024 },
+          { idx: 12, r: 0.024 }, { idx: 16, r: 0.024 }, { idx: 20, r: 0.024 },
+        ];
+        tmpPalm.set(0, 0, 0).add(pts[0]).add(pts[5]).add(pts[9]).add(pts[13]).add(pts[17]).multiplyScalar(0.2);
+        handPtToWorld(tmpPalm, tmpWorldPt);
+        let hit = false;
+        const checkSphere = (wPos, wPrev, radius) => {
+          const minDist = BALL_RADIUS + radius;
+          tmpHitNormal.subVectors(ballPos, wPos);
+          const dist = tmpHitNormal.length();
+          if (dist < minDist) {
+            if (dist > 0.0001) tmpHitNormal.divideScalar(dist);
+            else tmpHitNormal.set(0, 1, 0);
+            ballPos.copy(wPos).addScaledVector(tmpHitNormal, minDist + 0.004);
+            if (wPrev) {
+              tmpJointVel.subVectors(wPos, wPrev).divideScalar(hdt).clampLength(0, 3.0);
+              ballVel.copy(ballVel.multiplyScalar(0.25).addScaledVector(tmpJointVel, 0.9).addScaledVector(tmpHitNormal, 0.45));
+            } else {
+              ballVel.addScaledVector(tmpHitNormal, 0.85);
+            }
+            ballVel.y = Math.max(ballVel.y, 0.55);
+            ballVel.clampLength(0, 2.8);
+            ballFlash = 1;
+            hit = true;
+          }
+        };
+
+        if (prev) {
+          tmpPrevPalm.set(0, 0, 0).add(prev[0]).add(prev[5]).add(prev[9]).add(prev[13]).add(prev[17]).multiplyScalar(0.2);
+          handPtToWorld(tmpPrevPalm, tmpPrevWorldPt);
+          checkSphere(tmpWorldPt, tmpPrevWorldPt, 0.056);
+        } else {
+          checkSphere(tmpWorldPt, null, 0.056);
+        }
+        if (!hit) {
+          for (let i = 0; i < hitIndices.length; i++) {
+            const { idx, r } = hitIndices[i];
+            handPtToWorld(pts[idx], tmpWorldPt);
+            if (prev) {
+              handPtToWorld(prev[idx], tmpPrevWorldPt);
+              checkSphere(tmpWorldPt, tmpPrevWorldPt, r);
+            } else {
+              checkSphere(tmpWorldPt, null, r);
+            }
+            if (hit) break;
+          }
+        }
+        if (hit) break;
       }
 
       ball.position.copy(ballPos);
-      ball.rotation.x += ballVel.y * dt * 5;
-      ball.rotation.z -= ballVel.x * dt * 5;
+      ball.rotation.x += ballVel.z * dt * 4;
+      ball.rotation.z -= ballVel.x * dt * 4;
+      ballShadow.position.set(ballPos.x, WORLD_FLOOR_Y + 0.004, ballPos.z);
+      const heightRatio = Math.max(0.25, 1 - Math.max(0, ballPos.y - WORLD_FLOOR_Y) * 0.45);
+      ballShadow.scale.set(heightRatio, heightRatio, 1);
+
       if (ballFlash > 0.005) {
         ballFlash *= 0.86;
-        const s = 1 + ballFlash * 0.18;
+        const s = 1 + ballFlash * 0.16;
         ball.scale.set(s, s, s);
         ballMat.emissiveIntensity = 0.55 + ballFlash * 1.4;
       } else {
@@ -380,12 +470,18 @@
           baseOptions: { modelAssetPath: modelUrl, delegate: 'GPU' },
           runningMode: 'VIDEO',
           numHands: MAX_HANDS,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.65,
         });
       } catch {
         handLandmarker = await HandLandmarker.createFromOptions(vision, {
           baseOptions: { modelAssetPath: modelUrl, delegate: 'CPU' },
           runningMode: 'VIDEO',
           numHands: MAX_HANDS,
+          minHandDetectionConfidence: 0.6,
+          minHandPresenceConfidence: 0.6,
+          minTrackingConfidence: 0.65,
         });
       }
       return handLandmarker;
@@ -396,9 +492,9 @@
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (vrMode) {
-        return { fov: 62, aspect: (w * 0.5) / h, viewW: w * 0.5, viewH: h };
+        return { fov: VR_FOV, aspect: (w * 0.5) / h, viewW: w * 0.5, viewH: h };
       }
-      return { fov: 58, aspect: w / h, viewW: w, viewH: h };
+      return { fov: MONO_FOV, aspect: w / h, viewW: w, viewH: h };
     }
 
     // Exact object-fit: cover mapping from MediaPipe normalized video [0..1]
@@ -449,7 +545,7 @@
 
       const results = handLandmarker.detectForVideo(camEl, nowMs);
       const hands = results.landmarks || [];
-      const baseDist = 0.72;
+      const baseDist = HAND_DEPTH;
 
       for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
         const rigObj = handRigs[hIdx];
@@ -457,16 +553,23 @@
         if (!lms) {
           rigObj.root.visible = false;
           rigObj.wasPinching = false;
+          rigObj.isPinching = false;
           rigObj.prevPts = null;
           rigObj.currPts = null;
+          rigObj.pinchVel = null;
           continue;
         }
         rigObj.root.visible = true;
         const rawPts = lms.map((lm) => landmarkToCameraSpace(lm, baseDist));
         let pts;
         if (rigObj.currPts) {
-          // Smooth landmarks slightly to remove frame-to-frame jitter
-          pts = rawPts.map((p, i) => rigObj.currPts[i].clone().lerp(p, 0.5));
+          // Adaptive velocity-based smoothing: rock-steady when still, instant snap when moving fast
+          pts = rawPts.map((p, i) => {
+            const prev = rigObj.currPts[i];
+            const dist = p.distanceTo(prev);
+            const alpha = THREE.MathUtils.clamp(0.28 + dist * 5.2, 0.28, 0.92);
+            return prev.clone().lerp(p, alpha);
+          });
         } else {
           pts = rawPts;
         }
@@ -474,6 +577,20 @@
         rigObj.prevTime = rigObj.currTime;
         rigObj.currPts = pts;
         rigObj.currTime = nowMs;
+
+        // Track pinch midpoint world velocity for natural ball throwing
+        const pinchLocal = pts[4].clone().add(pts[8]).multiplyScalar(0.5);
+        const pinchWorld = handPtToWorld(pinchLocal, new THREE.Vector3());
+        if (rigObj.lastPinchWorld && rigObj.prevTime) {
+          const pdt = Math.max(0.008, (nowMs - rigObj.prevTime) / 1000);
+          rigObj.pinchVel = pinchWorld.clone().sub(rigObj.lastPinchWorld).divideScalar(pdt);
+        }
+        rigObj.lastPinchWorld = pinchWorld;
+
+        // Pinch state (with slight hysteresis so holding the ball doesn't drop easily)
+        const pinchDist = pts[4].distanceTo(pts[8]);
+        const threshold = rigObj.isPinching ? 0.072 : 0.052;
+        rigObj.isPinching = pinchDist < threshold;
 
         // Always track for ball collision/pinch; only render mesh when showSkeleton is on
         rigObj.joints.forEach((j) => { j.visible = showSkeleton; });
@@ -500,8 +617,7 @@
         }
 
         // Pinch gesture (thumb tip #4 to index tip #8) triggers nearest card pulse
-        const pinchDist = pts[4].distanceTo(pts[8]);
-        const isPinching = pinchDist < 0.045;
+        const isPinching = rigObj.isPinching;
         rigObj.joints[4].material = isPinching ? pinchMat : tipMat;
         rigObj.joints[8].material = isPinching ? pinchMat : tipMat;
 
@@ -575,9 +691,9 @@
 
     const interactive = [];
     const cardSpecs = [
-      { title: 'Spatial Hub', subtitle: 'Floating glass UI · 60fps', accent: '#60a5fa', x: 0, y: 0.08, z: -2.4, ry: 0 },
-      { title: 'Media Window', subtitle: 'Live camera passthrough', accent: '#c084fc', x: -1.45, y: 0.02, z: -2.05, ry: 0.42 },
-      { title: 'Environment', subtitle: 'Gyro + touch spatial rig', accent: '#4ade80', x: 1.45, y: 0.02, z: -2.05, ry: -0.42 },
+      { title: 'Spatial Hub', subtitle: 'Floating glass UI · 60fps', accent: '#60a5fa', x: 0, y: 0.12, z: -3.25, ry: 0 },
+      { title: 'Media Window', subtitle: 'Live camera passthrough', accent: '#c084fc', x: -1.9, y: 0.04, z: -2.75, ry: 0.44 },
+      { title: 'Environment', subtitle: 'Gyro + touch spatial rig', accent: '#4ade80', x: 1.9, y: 0.04, z: -2.75, ry: -0.44 },
     ];
 
     cardSpecs.forEach((s, i) => {
@@ -603,8 +719,8 @@
       clearcoat: 1, clearcoatRoughness: 0.08,
     });
     const orb = new THREE.Mesh(orbGeo, orbMat);
-    orb.position.set(0, -0.52, -2.0);
-    orb.userData = { baseY: -0.52, phase: 0.7, pulse: 0 };
+    orb.position.set(0, -0.62, -2.75);
+    orb.userData = { baseY: -0.62, phase: 0.7, pulse: 0 };
     rig.add(orb);
     interactive.push(orb);
 
@@ -613,7 +729,7 @@
       new THREE.RingGeometry(0.32, 0.345, 64),
       new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
     );
-    ring.position.set(0, -0.52, -2.02);
+    ring.position.set(0, -0.62, -2.78);
     rig.add(ring);
 
     // Pointer drag orbit + tap raycast
@@ -735,13 +851,13 @@
       let s;
       try {
         s = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { exact: 'environment' } },
+          video: { facingMode: { exact: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
       } catch (err) {
         if (err.name === 'OverconstrainedError' || err.name === 'NotFoundError') {
           s = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: 'environment' } },
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
             audio: false,
           });
         } else {
