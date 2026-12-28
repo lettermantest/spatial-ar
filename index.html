@@ -231,7 +231,7 @@
     const boneGeo = new THREE.CylinderGeometry(0.0055, 0.0055, 1, 8);
     const jointMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.92 });
     const tipMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.98 });
-    const pinchMat = new THREE.MeshBasicMaterial({ color: 0x4ade80, transparent: true, opacity: 1.0 });
+    const pinchMat = new THREE.MeshBasicMaterial({ color: 0x9ca3af, transparent: true, opacity: 0.96 });
     const boneMat = new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.78 });
     const yAxis = new THREE.Vector3(0, 1, 0);
     const tmpDir = new THREE.Vector3();
@@ -477,8 +477,6 @@
 
         // Smooth pinch NDC so dragging feels buttery & locked to where you grabbed
         const isPinching = rigObj.isPinching;
-        rigObj.joints[4].material = isPinching ? pinchMat : tipMat;
-        rigObj.joints[8].material = isPinching ? pinchMat : tipMat;
 
         const n4 = landmarkToNDC(lms[4]);
         const n8 = landmarkToNDC(lms[8]);
@@ -530,6 +528,19 @@
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
         } else if (!isPinching && grabbed.has(hIdx)) {
           grabbed.delete(hIdx);
+        }
+
+        // Turn both thumb & index fingers grey while actually pinching/holding something
+        const isHolding = grabbed.has(hIdx);
+        for (let jIdx = 1; jIdx <= 8; jIdx++) {
+          const isTip = jIdx === 4 || jIdx === 8;
+          rigObj.joints[jIdx].material = isHolding ? pinchMat : (isTip ? tipMat : jointMat);
+        }
+        for (let bIdx = 0; bIdx <= 7; bIdx++) {
+          rigObj.bones[bIdx].material = isHolding ? pinchMat : boneMat;
+        }
+        if (isHolding) {
+          rigObj.cursorMat.color.setHex(0x9ca3af);
         }
         rigObj.wasPinching = isPinching;
       }
