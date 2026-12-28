@@ -206,7 +206,7 @@
     <span id="mode-label">Starting Camera &amp; Hands…</span>
   </div>
   <div id="status-err"></div>
-  <div id="reticle-hint">Pinch empty air to open apps · Pinch window to move</div>
+  <div id="reticle-hint">Thumb+Index move · Thumb+Middle stretch · Thumb+Ring menu</div>
   <div id="gyro-banner" class="glass" style="position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:6;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;">Tap screen to enable head tracking</div>
 
   <div id="eye-left" class="eye-overlay left"></div>
@@ -369,19 +369,28 @@
       }
     }
 
-    // 3D Pong state
-    const pongState = { bx: 512, by: 220, vx: 6.5, vy: 7.2, px: 512, score: 0 };
-    function updatePong3D() {
+    // 3D Pong state (frame-rate-independent dt physics + smooth index-finger swipe paddle)
+    const pongState = { bx: 512, by: 220, vx: 380, vy: 420, px: 512, targetPx: 512, score: 0 };
+    function updatePong3D(dt) {
       if (!app3D.pong || !app3D.pong.mesh.visible) return;
       const { ctx, tex, cv } = app3D.pong;
       const p = pongState;
-      p.bx += p.vx; p.by += p.vy;
-      if (p.bx < 36 || p.bx > cv.width - 36) p.vx = -p.vx;
-      if (p.by < 90) p.vy = Math.abs(p.vy);
-      if (p.by > 530 && p.by < 570 && Math.abs(p.bx - p.px) < 115 && p.vy > 0) {
-        p.vy = -Math.abs(p.vy) * 1.03; p.vx += (p.bx - p.px) * 0.04; p.score++;
+      const safeDt = Math.min(dt || 0.016, 0.05);
+      // Smoothly glide paddle toward finger swipe target
+      p.px += (p.targetPx - p.px) * (1 - Math.exp(-22 * safeDt));
+      p.bx += p.vx * safeDt;
+      p.by += p.vy * safeDt;
+      if (p.bx < 36) { p.bx = 36; p.vx = Math.abs(p.vx); }
+      if (p.bx > cv.width - 36) { p.bx = cv.width - 36; p.vx = -Math.abs(p.vx); }
+      if (p.by < 96) { p.by = 96; p.vy = Math.abs(p.vy); }
+      if (p.by > 528 && p.by < 572 && Math.abs(p.bx - p.px) < 115 && p.vy > 0) {
+        p.by = 528;
+        p.vy = -Math.min(760, Math.abs(p.vy) * 1.04);
+        p.vx += (p.bx - p.px) * 2.4;
+        p.vx = THREE.MathUtils.clamp(p.vx, -680, 680);
+        p.score++;
       }
-      if (p.by > cv.height + 20) { p.bx = 512; p.by = 220; p.vx = 6.5; p.vy = 7.2; p.score = 0; }
+      if (p.by > cv.height + 24) { p.bx = 512; p.by = 220; p.vx = 380; p.vy = 420; p.score = 0; }
 
       ctx.clearRect(0, 0, cv.width, cv.height);
       ctx.fillStyle = 'rgba(10, 16, 32, 0.86)';
@@ -390,7 +399,7 @@
       ctx.fillStyle = '#fff'; ctx.font = '700 38px -apple-system, sans-serif';
       ctx.fillText(`3D Pong · Score ${p.score}`, 40, 68);
       ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '500 22px -apple-system, sans-serif';
-      ctx.fillText('Move index finger to play · Pinch to move', 540, 64);
+      ctx.fillText('Swipe index finger on window to move paddle', 500, 64);
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath(); ctx.roundRect(p.px - 95, 548, 190, 26, 13); ctx.fill();
       ctx.fillStyle = '#fb923c';
@@ -641,8 +650,9 @@
       };
     });
 
-    // Grab/drag state for moving spatial cards & orb by pinching
-    const grabbed = new Map(); // handIdx -> { obj, dist }
+    // Grab/drag & stretch state for moving/resizing spatial windows
+    const grabbed = new Map(); // handIdx -> { obj, dist, startDist, startHandScale, offset, lastTarget }
+    const stretched = new Map(); // handIdx -> { obj, startNdc, startSx, startSy }
     const tmpGrabWorld = new THREE.Vector3();
     const tmpGrabDir = new THREE.Vector3();
     const tmpRay = new THREE.Raycaster();
@@ -659,13 +669,16 @@
         mesh.position.set(s.x, s.y, s.z);
         mesh.rotation.set(0, s.ry, 0);
         mesh.userData.baseY = s.y;
-        mesh.userData.placed = false;
+        mesh.userData.sx = 1;
+        mesh.userData.sy = 1;
+        mesh.scale.set(1, 1, 1);
       });
       if (app3D.menu) app3D.menu.mesh.visible = false;
       if (app3D.pong) app3D.pong.mesh.visible = false;
       if (app3D.sketch) app3D.sketch.mesh.visible = false;
       if (app3D.clock) app3D.clock.mesh.visible = false;
       grabbed.clear();
+      stretched.clear();
     }
 
     let handLandmarker = null;
@@ -778,6 +791,7 @@
             rigObj.releaseFrames = 0;
             rigObj.hasSmoothNdc = false;
             grabbed.delete(hIdx);
+            stretched.delete(hIdx);
             continue;
           }
           rigObj.active = true;
@@ -790,33 +804,52 @@
 
           const n4 = landmarkToNDC(lms[4]);
           const n8 = landmarkToNDC(lms[8]);
+          const n12 = landmarkToNDC(lms[12]);
           rigObj.rawNdc.set((n4.x + n8.x) * 0.5, (n4.y + n8.y) * 0.5);
           if (!rigObj.indexNdc) rigObj.indexNdc = new THREE.Vector2();
           rigObj.indexNdc.set(n8.x, n8.y);
+          if (!rigObj.middleNdc) rigObj.middleNdc = new THREE.Vector2();
+          rigObj.middleNdc.set((n4.x + n12.x) * 0.5, (n4.y + n12.y) * 0.5);
           if (!rigObj.hasSmoothNdc) {
             rigObj.smoothNdc.copy(rigObj.rawNdc);
             rigObj.hasSmoothNdc = true;
           }
 
-          // Forgiving hand-size normalized pinch distance with wide hysteresis + 4-frame drop grace
+          // Hand-size normalized gestures:
+          // 1) Thumb (#4) + Index (#8) = Grab & move window
+          // 2) Thumb (#4) + Middle (#12) = Stretch window (X/Y)
+          // 3) Thumb (#4) + Ring (#16) = Toggle 3D App Menu
           const handScale = Math.max(0.05, rigObj.targetPts[0].distanceTo(rigObj.targetPts[9]));
           rigObj.handScale = handScale;
+
           const pinchRatio = rigObj.targetPts[4].distanceTo(rigObj.targetPts[8]) / handScale;
           if (!rigObj.isPinching) {
-            if (pinchRatio < 0.50) {
-              rigObj.isPinching = true;
-              rigObj.releaseFrames = 0;
-            }
+            if (pinchRatio < 0.50) { rigObj.isPinching = true; rigObj.releaseFrames = 0; }
           } else {
             if (pinchRatio > 0.72) {
               rigObj.releaseFrames++;
-              if (rigObj.releaseFrames >= 4) {
-                rigObj.isPinching = false;
-                rigObj.releaseFrames = 0;
-              }
-            } else {
-              rigObj.releaseFrames = 0;
-            }
+              if (rigObj.releaseFrames >= 4) { rigObj.isPinching = false; rigObj.releaseFrames = 0; }
+            } else { rigObj.releaseFrames = 0; }
+          }
+
+          const midRatio = rigObj.targetPts[4].distanceTo(rigObj.targetPts[12]) / handScale;
+          if (!rigObj.isMidPinch) {
+            if (midRatio < 0.46) { rigObj.isMidPinch = true; rigObj.midRelease = 0; }
+          } else {
+            if (midRatio > 0.68) {
+              rigObj.midRelease = (rigObj.midRelease || 0) + 1;
+              if (rigObj.midRelease >= 4) { rigObj.isMidPinch = false; rigObj.midRelease = 0; }
+            } else { rigObj.midRelease = 0; }
+          }
+
+          const ringRatio = rigObj.targetPts[4].distanceTo(rigObj.targetPts[16]) / handScale;
+          if (!rigObj.isRingPinch) {
+            if (ringRatio < 0.46) { rigObj.isRingPinch = true; rigObj.ringRelease = 0; }
+          } else {
+            if (ringRatio > 0.68) {
+              rigObj.ringRelease = (rigObj.ringRelease || 0) + 1;
+              if (rigObj.ringRelease >= 4) { rigObj.isRingPinch = false; rigObj.ringRelease = 0; }
+            } else { rigObj.ringRelease = 0; }
           }
         }
       }
@@ -852,9 +885,46 @@
         rigObj.cursorMat.opacity = rigObj.isPinching ? 0.95 : 0.68;
 
         const isPinching = rigObj.isPinching;
+        const isMidPinch = Boolean(rigObj.isMidPinch);
+        const isRingPinch = Boolean(rigObj.isRingPinch);
         const handScale = rigObj.handScale;
 
-        // Single index-finger interaction inside 3D Apps (hover menu tiles, slide Pong paddle, draw on Air Sketch!)
+        // Thumb + Ring finger toggles the 3D App Menu
+        if (isRingPinch && !rigObj.wasRingPinch && nowMs > airPinchCooldown) {
+          airPinchCooldown = nowMs + 700;
+          openLauncher();
+        }
+        rigObj.wasRingPinch = isRingPinch;
+
+        // Thumb + Middle finger stretches/resizes a window (independent X/Y)
+        if (isMidPinch && !rigObj.wasMidPinch && rigObj.middleNdc) {
+          tmpRay.setFromCamera(rigObj.middleNdc, camera);
+          const visibleInteractive = interactive.filter((o) => o.visible);
+          const hits = tmpRay.intersectObjects(visibleInteractive);
+          if (hits.length) {
+            const obj = hits[0].object;
+            obj.userData.sx = obj.userData.sx || 1;
+            obj.userData.sy = obj.userData.sy || 1;
+            stretched.set(hIdx, {
+              obj,
+              startNdcX: rigObj.middleNdc.x,
+              startNdcY: rigObj.middleNdc.y,
+              startSx: obj.userData.sx,
+              startSy: obj.userData.sy,
+            });
+          }
+        } else if (isMidPinch && stretched.has(hIdx) && rigObj.middleNdc) {
+          const st = stretched.get(hIdx);
+          const dx = rigObj.middleNdc.x - st.startNdcX;
+          const dy = rigObj.middleNdc.y - st.startNdcY;
+          st.obj.userData.sx = THREE.MathUtils.clamp(st.startSx + dx * 2.2, 0.45, 2.4);
+          st.obj.userData.sy = THREE.MathUtils.clamp(st.startSy + dy * 2.2, 0.45, 2.4);
+        } else if (!isMidPinch && stretched.has(hIdx)) {
+          stretched.delete(hIdx);
+        }
+        rigObj.wasMidPinch = isMidPinch;
+
+        // Single index-finger interaction inside 3D Apps (hover menu tiles, swipe Pong paddle, draw on Air Sketch!)
         if (rigObj.indexNdc) {
           tmpRay.setFromCamera(rigObj.indexNdc, camera);
           if (app3D.menu && app3D.menu.mesh.visible) {
@@ -874,10 +944,11 @@
               hoveredTile = null; drawMenu3D();
             }
           }
+          // Pong paddle ONLY moves when index finger ray is ON the Pong window
           if (app3D.pong && app3D.pong.mesh.visible) {
             const ph = tmpRay.intersectObject(app3D.pong.mesh);
             if (ph.length && ph[0].uv) {
-              pongState.px = THREE.MathUtils.clamp(ph[0].uv.x * 1024, 95, 929);
+              pongState.targetPx = THREE.MathUtils.clamp(ph[0].uv.x * 1024, 95, 929);
             }
           }
           if (app3D.sketch && app3D.sketch.mesh.visible) {
@@ -898,7 +969,8 @@
           } else { rigObj.lastSketch = null; }
         }
 
-        if (isPinching && !rigObj.wasPinching) {
+        // Thumb + Index finger ONLY grabs & moves windows (never opens menu)
+        if (isPinching && !rigObj.wasPinching && !stretched.has(hIdx)) {
           tmpRay.setFromCamera(tmpNdc, camera);
           const visibleInteractive = interactive.filter((o) => o.visible);
           const hits = tmpRay.intersectObjects(visibleInteractive);
@@ -908,23 +980,17 @@
             chosenObj = hits[0].object;
             hitPoint = hits[0].point;
           } else {
-            // Forgiving edge grab: catch nearest VISIBLE window within 0.85m of pinch ray
             let bestDist = 0.85;
             for (let i = 0; i < visibleInteractive.length; i++) {
               const cand = visibleInteractive[i];
               const d = tmpRay.ray.distanceToPoint(cand.position);
-              if (d < bestDist) {
-                bestDist = d;
-                chosenObj = cand;
-                hitPoint = cand.position;
-              }
+              if (d < bestDist) { bestDist = d; chosenObj = cand; hitPoint = cand.position; }
             }
           }
           if (chosenObj) {
             const startDist = Math.max(1.0, chosenObj.position.distanceTo(camera.position));
             const grabOffset = chosenObj.position.clone().sub(hitPoint);
             chosenObj.userData.pulse = 1;
-            chosenObj.userData.placed = true;
             grabbed.set(hIdx, {
               obj: chosenObj,
               dist: startDist,
@@ -933,16 +999,12 @@
               offset: grabOffset,
               lastTarget: chosenObj.position.clone(),
             });
-          } else if (nowMs > airPinchCooldown) {
-            // Pinching empty air toggles the Vision Pro-style App Launcher!
-            airPinchCooldown = nowMs + 700;
-            openLauncher();
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
-          // Depth deadzone: only change distance if hand scale changes noticeably (>6%)
+          // Depth deadzone: only change distance if hand scale changes noticeably (>8%)
           const rawRatio = g.startHandScale / Math.max(0.03, handScale);
-          const targetDist = Math.abs(rawRatio - 1) < 0.06
+          const targetDist = Math.abs(rawRatio - 1) < 0.08
             ? g.dist
             : THREE.MathUtils.clamp(g.startDist * rawRatio, 0.9, 6.5);
           g.dist += (targetDist - g.dist) * (1 - Math.exp(-8 * safeDt));
@@ -952,8 +1014,8 @@
           tmpGrabDir.copy(tmpRay.ray.direction).multiplyScalar(g.dist);
           tmpGrabWorld.copy(camera.position).add(tmpGrabDir).addScaledVector(g.offset, depthScale);
 
-          // Spatial deadzone: ignore tiny hand tremor (<1.5cm) so window stays rock-solid
-          if (tmpGrabWorld.distanceTo(g.lastTarget) > 0.015) {
+          // Larger spatial deadzone (2.2cm) so held windows feel bolted down
+          if (tmpGrabWorld.distanceTo(g.lastTarget) > 0.022) {
             g.lastTarget.copy(tmpGrabWorld);
           }
           g.obj.position.lerp(g.lastTarget, 1 - Math.exp(-14 * safeDt));
@@ -961,9 +1023,7 @@
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
         } else if (!isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
-          // Snap-lock final coordinates cleanly so nothing drifts after release
           g.obj.userData.baseY = g.obj.position.y;
-          g.obj.userData.placed = true;
           grabbed.delete(hIdx);
         }
 
@@ -1369,7 +1429,7 @@
       }
 
       updateHands(performance.now(), dt);
-      updatePong3D();
+      updatePong3D(dt);
       updateClock3D();
 
       const grabbedObjs = new Set();
@@ -1378,18 +1438,17 @@
       interactive.forEach((obj) => {
         const d = obj.userData;
         const isHeld = grabbedObjs.has(obj);
-        // Once placed (or while held), keep glued in place with zero idle bobbing
-        if (!isHeld && !d.placed) {
-          obj.position.y = d.baseY + Math.sin(t * 1.4 + d.phase) * 0.018;
-        }
+        const sx = d.sx || 1;
+        const sy = d.sy || 1;
+        // Zero idle bobbing: every window stays bolted at its exact spot
         if (isHeld) {
-          obj.scale.lerp(tmpScaleHeld, 0.25);
+          obj.scale.set(sx * 1.04, sy * 1.04, 1);
         } else if (d.pulse > 0.001) {
           d.pulse *= 0.9;
-          const s = 1 + d.pulse * 0.16;
-          obj.scale.set(s, s, s);
+          const p = 1 + d.pulse * 0.12;
+          obj.scale.set(sx * p, sy * p, 1);
         } else {
-          obj.scale.set(1, 1, 1);
+          obj.scale.set(sx, sy, 1);
         }
       });
       if (vrMode) {
