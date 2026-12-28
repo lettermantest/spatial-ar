@@ -278,6 +278,19 @@
       { id: 'close', label: '✕  Close', x: 756, y: 460, w: 232, h: 120, color: 'rgba(255,255,255,0.16)' },
     ];
     let hoveredTile = null;
+    let dwellId = null;
+    let dwellStart = 0;
+    const DWELL_MS = 450;
+
+    function drawBackButton(ctx, cvWidth, hovered) {
+      ctx.fillStyle = hovered ? 'rgba(56,189,248,0.65)' : 'rgba(255,255,255,0.18)';
+      ctx.beginPath(); ctx.roundRect(cvWidth - 186, 26, 152, 50, 25); ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.stroke();
+      ctx.fillStyle = '#ffffff'; ctx.font = '600 24px -apple-system, sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('‹ Menu', cvWidth - 110, 51);
+      ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
 
     function createCanvasWindow(w, h, cw, ch) {
       const cv = document.createElement('canvas');
@@ -314,11 +327,19 @@
       ctx.fillStyle = '#f8fafc'; ctx.font = '700 48px -apple-system, BlinkMacSystemFont, sans-serif';
       ctx.fillText('Spatial Apps', 44, 78);
       ctx.fillStyle = 'rgba(248,250,252,0.62)'; ctx.font = '500 24px -apple-system, sans-serif';
-      ctx.fillText('Pinch tile to open · Pinch frame to move', 430, 72);
+      ctx.fillText('Hold index finger on tile to open', 480, 72);
 
+      const dwellFrac = dwellId ? Math.min(1, (performance.now() - dwellStart) / DWELL_MS) : 0;
       MENU_TILES.forEach((t) => {
-        ctx.fillStyle = hoveredTile === t.id ? 'rgba(255,255,255,0.38)' : t.color;
+        ctx.fillStyle = hoveredTile === t.id ? 'rgba(255,255,255,0.34)' : t.color;
         ctx.beginPath(); ctx.roundRect(t.x, t.y, t.w, t.h, 30); ctx.fill();
+        if (hoveredTile === t.id && dwellFrac > 0.02) {
+          ctx.save();
+          ctx.beginPath(); ctx.roundRect(t.x, t.y, t.w, t.h, 30); ctx.clip();
+          ctx.fillStyle = 'rgba(56,189,248,0.52)';
+          ctx.fillRect(t.x, t.y, t.w * dwellFrac, t.h);
+          ctx.restore();
+        }
         ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,255,255,0.38)'; ctx.stroke();
         ctx.fillStyle = '#ffffff'; ctx.font = '700 38px -apple-system, sans-serif';
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -398,8 +419,7 @@
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(56,189,248,0.6)'; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = '700 38px -apple-system, sans-serif';
       ctx.fillText(`3D Pong · Score ${p.score}`, 40, 68);
-      ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '500 22px -apple-system, sans-serif';
-      ctx.fillText('Swipe index finger on window to move paddle', 500, 64);
+      drawBackButton(ctx, cv.width, dwellId === 'back-pong');
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath(); ctx.roundRect(p.px - 95, 548, 190, 26, 13); ctx.fill();
       ctx.fillStyle = '#fb923c';
@@ -414,7 +434,8 @@
       ctx.beginPath(); ctx.roundRect(8, 8, cv.width - 16, cv.height - 16, 44); ctx.fill();
       ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(168,85,247,0.6)'; ctx.stroke();
       ctx.fillStyle = '#fff'; ctx.font = '700 36px -apple-system, sans-serif';
-      ctx.fillText('Air Sketch · Point index finger to draw', 40, 66);
+      ctx.fillText('Air Sketch · Point to draw', 40, 66);
+      drawBackButton(ctx, cv.width, false);
       tex.needsUpdate = true;
     }
 
@@ -436,6 +457,7 @@
       ctx.fillStyle = 'rgba(248,250,252,0.72)'; ctx.font = '500 44px -apple-system, sans-serif';
       ctx.fillText(now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }), cv.width * 0.5, 390);
       ctx.textAlign = 'left';
+      drawBackButton(ctx, cv.width, dwellId === 'back-clock');
       tex.needsUpdate = true;
     }
 
@@ -924,7 +946,7 @@
         }
         rigObj.wasMidPinch = isMidPinch;
 
-        // Single index-finger interaction inside 3D Apps (hover menu tiles, swipe Pong paddle, draw on Air Sketch!)
+        // Single index-finger press & navigate inside 3D Apps (dwell 0.45s OR pinch to click!)
         if (rigObj.indexNdc) {
           tmpRay.setFromCamera(rigObj.indexNdc, camera);
           if (app3D.menu && app3D.menu.mesh.visible) {
@@ -934,29 +956,55 @@
               const ty = (1 - mh[0].uv.y) * 640;
               const tile = MENU_TILES.find((t) => tx >= t.x && tx <= t.x + t.w && ty >= t.y && ty <= t.y + t.h);
               const nextHover = tile ? tile.id : null;
-              if (nextHover !== hoveredTile) { hoveredTile = nextHover; drawMenu3D(); }
-              if (isPinching && !rigObj.wasPinching && tile) {
-                rigObj.wasPinching = isPinching;
-                handleMenuTile(tile.id);
-                continue;
+              if (nextHover !== hoveredTile) {
+                hoveredTile = nextHover;
+                dwellId = nextHover;
+                dwellStart = nowMs;
+              }
+              if (tile) {
+                drawMenu3D(); // update dwell progress fill bar
+                const dwellDone = (nowMs - dwellStart) >= DWELL_MS;
+                if ((dwellDone || (isPinching && !rigObj.wasPinching)) && nowMs > airPinchCooldown) {
+                  airPinchCooldown = nowMs + 600;
+                  hoveredTile = null; dwellId = null;
+                  rigObj.wasPinching = isPinching;
+                  handleMenuTile(tile.id);
+                  continue;
+                }
               }
             } else if (hoveredTile !== null) {
-              hoveredTile = null; drawMenu3D();
+              hoveredTile = null; dwellId = null; drawMenu3D();
             }
           }
-          // Pong paddle ONLY moves when index finger ray is ON the Pong window
+          // Pong paddle ONLY moves when index finger ray is ON the Pong window; dwell on ‹ Menu returns to launcher
           if (app3D.pong && app3D.pong.mesh.visible) {
             const ph = tmpRay.intersectObject(app3D.pong.mesh);
             if (ph.length && ph[0].uv) {
-              pongState.targetPx = THREE.MathUtils.clamp(ph[0].uv.x * 1024, 95, 929);
-            }
+              const px = ph[0].uv.x * 1024;
+              const py = (1 - ph[0].uv.y) * 640;
+              if (px >= 838 && py <= 82) {
+                if (dwellId !== 'back-pong') { dwellId = 'back-pong'; dwellStart = nowMs; }
+                else if (nowMs - dwellStart >= DWELL_MS) {
+                  dwellId = null; app3D.pong.mesh.visible = false; openLauncher(); continue;
+                }
+              } else {
+                if (dwellId === 'back-pong') dwellId = null;
+                pongState.targetPx = THREE.MathUtils.clamp(px, 95, 929);
+              }
+            } else if (dwellId === 'back-pong') dwellId = null;
           }
           if (app3D.sketch && app3D.sketch.mesh.visible) {
             const sh = tmpRay.intersectObject(app3D.sketch.mesh);
             if (sh.length && sh[0].uv) {
               const sx = sh[0].uv.x * 1024;
               const sy = (1 - sh[0].uv.y) * 640;
-              if (sy > 88) {
+              if (sx >= 838 && sy <= 82) {
+                if (dwellId !== 'back-sketch') { dwellId = 'back-sketch'; dwellStart = nowMs; }
+                else if (nowMs - dwellStart >= DWELL_MS) {
+                  dwellId = null; app3D.sketch.mesh.visible = false; openLauncher(); continue;
+                }
+              } else if (sy > 88) {
+                if (dwellId === 'back-sketch') dwellId = null;
                 const { ctx, tex } = app3D.sketch;
                 if (rigObj.lastSketch) {
                   ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 10; ctx.lineCap = 'round';
@@ -967,6 +1015,19 @@
               } else { rigObj.lastSketch = null; }
             } else { rigObj.lastSketch = null; }
           } else { rigObj.lastSketch = null; }
+          if (app3D.clock && app3D.clock.mesh.visible) {
+            const ch = tmpRay.intersectObject(app3D.clock.mesh);
+            if (ch.length && ch[0].uv) {
+              const cx = ch[0].uv.x * 1024;
+              const cy = (1 - ch[0].uv.y) * 540;
+              if (cx >= 838 && cy <= 82) {
+                if (dwellId !== 'back-clock') { dwellId = 'back-clock'; dwellStart = nowMs; }
+                else if (nowMs - dwellStart >= DWELL_MS) {
+                  dwellId = null; app3D.clock.mesh.visible = false; openLauncher(); continue;
+                }
+              } else if (dwellId === 'back-clock') dwellId = null;
+            }
+          }
         }
 
         // Thumb + Index finger ONLY grabs & moves windows (never opens menu)
