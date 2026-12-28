@@ -114,6 +114,65 @@
     }
     #dock-toggle:active { transform: scale(0.92); }
     #dock-toggle.open { transform: rotate(180deg); }
+    .eye-overlay {
+      position: fixed; top: 0; bottom: 0; width: 50%;
+      z-index: 7; display: none; align-items: center; justify-content: center;
+      pointer-events: none; padding: 14px;
+    }
+    .eye-overlay.left { left: 0; }
+    .eye-overlay.right { left: 50%; }
+    body.menu-open .eye-overlay,
+    body.app-open .eye-overlay { display: flex; }
+    .vr-panel {
+      pointer-events: auto;
+      width: min(92%, 310px);
+      border-radius: 26px; padding: 16px;
+      background: rgba(16, 22, 38, 0.78);
+      backdrop-filter: blur(26px) saturate(180%);
+      -webkit-backdrop-filter: blur(26px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.32);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.52);
+      color: #f8fafc;
+      -webkit-font-smoothing: antialiased;
+    }
+    .vr-panel h3 {
+      margin: 0 0 12px; font-size: 14px; font-weight: 700;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .vr-close {
+      border: 0; background: rgba(255,255,255,0.16); color: #fff;
+      width: 24px; height: 24px; border-radius: 50%; font-size: 13px;
+      cursor: pointer; line-height: 1;
+    }
+    .app-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+    }
+    .app-btn {
+      border: 1px solid rgba(255,255,255,0.22);
+      background: rgba(255,255,255,0.12);
+      color: #fff; border-radius: 16px; padding: 12px 8px;
+      font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, sans-serif;
+      cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 5px;
+    }
+    .app-btn:active { background: rgba(255,255,255,0.28); transform: scale(0.96); }
+    .app-btn .ico { font-size: 19px; }
+    .app-body iframe { width: 100%; height: 155px; border: 0; border-radius: 14px; background: #000; }
+    .app-body input {
+      width: 100%; margin-bottom: 8px; padding: 7px 10px; border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.35);
+      color: #fff; font-size: 12px;
+    }
+    .app-body canvas.game-cv, .app-body canvas.sketch-cv {
+      width: 100%; height: 165px; border-radius: 14px;
+      background: rgba(5, 10, 24, 0.9); display: block; touch-action: none;
+    }
+    .app-body textarea {
+      width: 100%; height: 95px; margin-top: 8px; padding: 8px; border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.22); background: rgba(0,0,0,0.3);
+      color: #fff; font: 400 12px/1.35 -apple-system, sans-serif; resize: none;
+    }
+    .clock-big { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; text-align: center; }
+    .clock-sub { font-size: 12px; opacity: 0.78; text-align: center; margin-top: 2px; }
     button.pill {
       appearance: none; border: 1px solid transparent; cursor: pointer;
       background: rgba(255, 255, 255, 0.10); color: var(--glass-text);
@@ -147,8 +206,11 @@
     <span id="mode-label">Starting Camera &amp; Hands…</span>
   </div>
   <div id="status-err"></div>
-  <div id="reticle-hint">Pinch any window to grab, move, push or pull it</div>
+  <div id="reticle-hint">Pinch empty air to open apps · Pinch window to move</div>
   <div id="gyro-banner" class="glass" style="position:fixed;top:calc(env(safe-area-inset-top) + 12px);left:50%;transform:translateX(-50%);z-index:6;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;cursor:pointer;">Tap screen to enable head tracking</div>
+
+  <div id="eye-left" class="eye-overlay left"></div>
+  <div id="eye-right" class="eye-overlay right"></div>
 
   <nav id="dock" class="glass" aria-label="Controls">
     <button id="btn-hands" class="pill">Hands</button>
@@ -182,7 +244,164 @@
     const dockEl = document.getElementById('dock');
     const dockToggle = document.getElementById('dock-toggle');
     const gyroBanner = document.getElementById('gyro-banner');
+    const eyeLeft = document.getElementById('eye-left');
+    const eyeRight = document.getElementById('eye-right');
     const canvas = document.getElementById('scene');
+
+    // Offscreen downscaled canvas for fast 60 FPS MediaPipe inference while keeping HD 720p background sharp
+    const mpCanvas = document.createElement('canvas');
+    mpCanvas.width = 320;
+    mpCanvas.height = 240;
+    const mpCtx = mpCanvas.getContext('2d', { willReadFrequently: false });
+
+    // Vision Pro-style Air-Pinch App Launcher (mirrored to both VR eyes)
+    let activeApp = null; // null | 'menu' | 'youtube' | 'game' | 'sketch' | 'clock'
+    let airPinchCooldown = 0;
+    let gameLoopId = null;
+
+    function closeOverlays() {
+      activeApp = null;
+      document.body.classList.remove('menu-open', 'app-open');
+      if (gameLoopId) { cancelAnimationFrame(gameLoopId); gameLoopId = null; }
+      eyeLeft.innerHTML = '';
+      eyeRight.innerHTML = '';
+    }
+
+    function openLauncher() {
+      if (activeApp === 'menu') { closeOverlays(); return; }
+      closeOverlays();
+      activeApp = 'menu';
+      document.body.classList.add('menu-open');
+      const markup = `
+        <div class="vr-panel">
+          <h3><span>Spatial Apps</span><button class="vr-close" data-act="close">×</button></h3>
+          <div class="app-grid">
+            <button class="app-btn" data-app="youtube"><span class="ico">▶</span>YouTube</button>
+            <button class="app-btn" data-app="game"><span class="ico">🎮</span>Pong Game</button>
+            <button class="app-btn" data-app="sketch"><span class="ico">✏️</span>Sketch</button>
+            <button class="app-btn" data-app="clock"><span class="ico">🕒</span>Clock &amp; Notes</button>
+            <button class="app-btn" data-act="reset" style="grid-column: span 2; flex-direction: row; justify-content: center;">↺ Recenter Windows</button>
+          </div>
+        </div>`;
+      eyeLeft.innerHTML = markup;
+      eyeRight.innerHTML = markup;
+      [eyeLeft, eyeRight].forEach(bindPanelActions);
+    }
+
+    function openApp(app) {
+      closeOverlays();
+      activeApp = app;
+      document.body.classList.add('app-open');
+      let body = '';
+      let title = '';
+      if (app === 'youtube') {
+        title = 'YouTube';
+        body = `
+          <form data-yt-form>
+            <input type="text" placeholder="Paste YouTube URL or video ID" value="jfKfPfyJRdk">
+          </form>
+          <iframe src="https://www.youtube.com/embed/jfKfPfyJRdk?playsinline=1&rel=0" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>`;
+      } else if (app === 'game') {
+        title = 'Tap Pong';
+        body = `<canvas class="game-cv" width="260" height="165"></canvas>`;
+      } else if (app === 'sketch') {
+        title = 'Air Sketch';
+        body = `<canvas class="sketch-cv" width="260" height="165"></canvas>`;
+      } else if (app === 'clock') {
+        title = 'Clock & Notes';
+        const now = new Date();
+        body = `
+          <div class="clock-big">${now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+          <div class="clock-sub">${now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+          <textarea placeholder="Quick spatial note..."></textarea>`;
+      }
+      const markup = `<div class="vr-panel"><h3><span>${title}</span><button class="vr-close" data-act="back">‹</button></h3><div class="app-body">${body}</div></div>`;
+      eyeLeft.innerHTML = markup;
+      eyeRight.innerHTML = markup;
+      [eyeLeft, eyeRight].forEach(bindPanelActions);
+
+      if (app === 'youtube') {
+        document.querySelectorAll('[data-yt-form]').forEach((form) => {
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const val = form.querySelector('input').value.trim();
+            const m = val.match(/(?:v=|youtu\.be\/|embed\/)([A-Za-z0-9_-]{6,})/);
+            const id = m ? m[1] : val;
+            if (!id) return;
+            const url = `https://www.youtube.com/embed/${encodeURIComponent(id)}?playsinline=1&rel=0&autoplay=1`;
+            document.querySelectorAll('.app-body iframe').forEach((f) => { f.src = url; });
+          });
+        });
+      } else if (app === 'game') {
+        startMiniPong();
+      } else if (app === 'sketch') {
+        startSketch();
+      }
+    }
+
+    function bindPanelActions(container) {
+      container.querySelectorAll('[data-act="close"]').forEach((b) => b.addEventListener('click', closeOverlays));
+      container.querySelectorAll('[data-act="back"]').forEach((b) => b.addEventListener('click', openLauncher));
+      container.querySelectorAll('[data-act="reset"]').forEach((b) => b.addEventListener('click', () => {
+        yaw = 0; pitch = 0; gyroBaseAlpha = null; camera.quaternion.identity(); resetLayout(); closeOverlays();
+      }));
+      container.querySelectorAll('[data-app]').forEach((b) => b.addEventListener('click', () => openApp(b.dataset.app)));
+    }
+
+    function startMiniPong() {
+      const cvs = Array.from(document.querySelectorAll('.game-cv'));
+      const ctxs = cvs.map((c) => c.getContext('2d'));
+      let bx = 130, by = 60, vx = 2.1, vy = 2.3, px = 130, score = 0;
+      const move = (e) => {
+        const rect = e.target.getBoundingClientRect();
+        const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+        px = Math.max(28, Math.min(232, (x / rect.width) * 260));
+      };
+      cvs.forEach((c) => {
+        c.addEventListener('pointermove', move);
+        c.addEventListener('pointerdown', move);
+      });
+      const step = () => {
+        bx += vx; by += vy;
+        if (bx < 7 || bx > 253) vx = -vx;
+        if (by < 7) vy = Math.abs(vy);
+        if (by > 142 && by < 154 && Math.abs(bx - px) < 32 && vy > 0) {
+          vy = -Math.abs(vy) * 1.03; vx += (bx - px) * 0.04; score++;
+        }
+        if (by > 170) { bx = 130; by = 50; vx = 2.1; vy = 2.2; score = 0; }
+        ctxs.forEach((ctx) => {
+          ctx.clearRect(0, 0, 260, 165);
+          ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = 'bold 13px sans-serif'; ctx.fillText(`Score: ${score}`, 10, 18);
+          ctx.fillStyle = '#38bdf8'; ctx.fillRect(px - 28, 146, 56, 7);
+          ctx.fillStyle = '#fb923c'; ctx.beginPath(); ctx.arc(bx, by, 7, 0, Math.PI * 2); ctx.fill();
+        });
+        gameLoopId = requestAnimationFrame(step);
+      };
+      step();
+    }
+
+    function startSketch() {
+      const cvs = Array.from(document.querySelectorAll('.sketch-cv'));
+      const ctxs = cvs.map((c) => c.getContext('2d'));
+      let drawing = false, lx = 0, ly = 0;
+      const pt = (e, c) => {
+        const r = c.getBoundingClientRect();
+        return [((e.clientX - r.left) / r.width) * 260, ((e.clientY - r.top) / r.height) * 165];
+      };
+      cvs.forEach((c) => {
+        c.addEventListener('pointerdown', (e) => { drawing = true; [lx, ly] = pt(e, c); });
+        c.addEventListener('pointermove', (e) => {
+          if (!drawing) return;
+          const [nx, ny] = pt(e, c);
+          ctxs.forEach((ctx) => {
+            ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(nx, ny); ctx.stroke();
+          });
+          lx = nx; ly = ny;
+        });
+        window.addEventListener('pointerup', () => { drawing = false; });
+      });
+    }
 
     dockToggle.addEventListener('click', () => {
       const open = dockEl.classList.toggle('open');
@@ -392,10 +611,11 @@
 
       const baseDist = 0.85;
 
-      // 1. Run MediaPipe only when a new video frame arrives (stores target positions)
+      // 1. Run MediaPipe on downscaled 320x240 copy while visible HD camera stays crisp
       if (camEl.currentTime !== lastVideoTime) {
         lastVideoTime = camEl.currentTime;
-        const results = handLandmarker.detectForVideo(camEl, nowMs);
+        mpCtx.drawImage(camEl, 0, 0, mpCanvas.width, mpCanvas.height);
+        const results = handLandmarker.detectForVideo(mpCanvas, nowMs);
         const hands = results.landmarks || [];
 
         for (let hIdx = 0; hIdx < MAX_HANDS; hIdx++) {
@@ -521,6 +741,10 @@
               startHandScale: handScale,
               offset: grabOffset,
             });
+          } else if (nowMs > airPinchCooldown) {
+            // Pinching empty air toggles the Vision Pro-style App Launcher!
+            airPinchCooldown = nowMs + 700;
+            openLauncher();
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
@@ -572,14 +796,15 @@
 
     function makeCardTexture(title, subtitle, accent) {
       const c = document.createElement('canvas');
-      c.width = 512; c.height = 320;
+      c.width = 1024; c.height = 640;
       const ctx = c.getContext('2d');
+      ctx.scale(2, 2);
 
-      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.clearRect(0, 0, 512, 320);
       const r = 42;
       ctx.beginPath();
-      ctx.roundRect(10, 10, c.width - 20, c.height - 20, r);
-      const g = ctx.createLinearGradient(0, 0, c.width, c.height);
+      ctx.roundRect(10, 10, 492, 300, r);
+      const g = ctx.createLinearGradient(0, 0, 512, 320);
       g.addColorStop(0, 'rgba(255,255,255,0.28)');
       g.addColorStop(1, 'rgba(255,255,255,0.08)');
       ctx.fillStyle = g;
@@ -611,6 +836,7 @@
 
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
       return tex;
     }
 
@@ -753,7 +979,8 @@
     }
 
     async function openUltraWideRearCamera() {
-      const fastVideo = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 30 } };
+      // HD 720p for crisp VR passthrough; MediaPipe reads a downscaled 320x240 offscreen copy
+      const fastVideo = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 30 } };
       // 1. Open rear camera first so iOS unlocks device labels
       let s;
       try {
