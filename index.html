@@ -517,6 +517,7 @@
         mesh.position.set(s.x, s.y, s.z);
         mesh.rotation.set(0, s.ry, 0);
         mesh.userData.baseY = s.y;
+        mesh.userData.placed = false;
       });
       grabbed.clear();
     }
@@ -734,12 +735,14 @@
             const startDist = Math.max(1.0, obj.position.distanceTo(camera.position));
             const grabOffset = obj.position.clone().sub(hits[0].point);
             obj.userData.pulse = 1;
+            obj.userData.placed = true;
             grabbed.set(hIdx, {
               obj,
               dist: startDist,
               startDist,
               startHandScale: handScale,
               offset: grabOffset,
+              lastTarget: obj.position.clone(),
             });
           } else if (nowMs > airPinchCooldown) {
             // Pinching empty air toggles the Vision Pro-style App Launcher!
@@ -748,21 +751,30 @@
           }
         } else if (isPinching && grabbed.has(hIdx)) {
           const g = grabbed.get(hIdx);
-          const targetDist = THREE.MathUtils.clamp(
-            g.startDist * (g.startHandScale / Math.max(0.03, handScale)),
-            0.9,
-            6.5
-          );
-          g.dist += (targetDist - g.dist) * (1 - Math.exp(-12 * safeDt));
+          // Depth deadzone: only change distance if hand scale changes noticeably (>6%)
+          const rawRatio = g.startHandScale / Math.max(0.03, handScale);
+          const targetDist = Math.abs(rawRatio - 1) < 0.06
+            ? g.dist
+            : THREE.MathUtils.clamp(g.startDist * rawRatio, 0.9, 6.5);
+          g.dist += (targetDist - g.dist) * (1 - Math.exp(-8 * safeDt));
           const depthScale = g.dist / g.startDist;
 
           tmpRay.setFromCamera(tmpNdc, camera);
           tmpGrabDir.copy(tmpRay.ray.direction).multiplyScalar(g.dist);
           tmpGrabWorld.copy(camera.position).add(tmpGrabDir).addScaledVector(g.offset, depthScale);
-          g.obj.position.lerp(tmpGrabWorld, 1 - Math.exp(-16 * safeDt));
+
+          // Spatial deadzone: ignore tiny hand tremor (<1.5cm) so window stays rock-solid
+          if (tmpGrabWorld.distanceTo(g.lastTarget) > 0.015) {
+            g.lastTarget.copy(tmpGrabWorld);
+          }
+          g.obj.position.lerp(g.lastTarget, 1 - Math.exp(-14 * safeDt));
           g.obj.userData.baseY = g.obj.position.y;
           g.obj.lookAt(camera.position.x, g.obj.position.y, camera.position.z);
         } else if (!isPinching && grabbed.has(hIdx)) {
+          const g = grabbed.get(hIdx);
+          // Snap-lock final coordinates cleanly so nothing drifts after release
+          g.obj.userData.baseY = g.obj.position.y;
+          g.obj.userData.placed = true;
           grabbed.delete(hIdx);
         }
 
@@ -1143,8 +1155,9 @@
       interactive.forEach((obj) => {
         const d = obj.userData;
         const isHeld = grabbedObjs.has(obj);
-        if (!isHeld) {
-          obj.position.y = d.baseY + Math.sin(t * 1.4 + d.phase) * 0.032;
+        // Once placed (or while held), keep glued in place with zero idle bobbing
+        if (!isHeld && !d.placed) {
+          obj.position.y = d.baseY + Math.sin(t * 1.4 + d.phase) * 0.018;
         }
         if (isHeld) {
           obj.scale.lerp(tmpScaleHeld, 0.25);
